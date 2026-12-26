@@ -1,0 +1,73 @@
+# ZerOS
+
+Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
+
+Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, bellek yöneticili ve etkileşimli çekirdek kabuklu çalışan bir çekirdek.
+
+> **Hedef mimari:** x86_64 (64-bit). İlk deneme yanlışlıkla 32-bit planlanmıştı; kullanıcı düzeltmesiyle (2026-12-26) tüm çekirdek 64-bit olarak kuruldu.
+
+## Şu an ne çalışıyor?
+
+- GRUB (Multiboot 1) → 32-bit korumalı mod girişi → kendi sayfa tabloları → **x86_64 long mode**
+- VGA metin çıkışı (80×25, kaydırma, imleç) + COM1 seri çıkış/giriş
+- GDT (çekirdek/kullanıcı segmentleri + 64-bit TSS) ve IDT (32 istisna + 16 IRQ)
+- 8259 PIC yeniden eşleme, PIT 100 Hz zamanlayıcı, PS/2 klavye (IRQ1, ring buffer)
+- Fiziksel bellek yöneticisi (Multiboot bellek haritası, bitmap, bitişik sayfa ayırma)
+- 4 seviyeli sayfalama: ilk 1 GiB kimlik eşlemeli (2 MiB büyük sayfalar)
+- Çekirdek yığın (heap) ayırıcısı: `kmalloc`/`kzalloc`/`kfree`, bölme + birleştirme
+- İstisna dökümü ve `kpanic`
+- Çekirdek kabuğu: VGA klavye ve seri port üzerinden komutlar
+
+Kabuk komutları: `help`, `info`, `mem`, `memtest`, `uptime`, `echo`, `clear`, `version`, `reboot`, `halt`.
+
+## Derleme ve çalıştırma
+
+Gereksinimler (Fedora'da hazır): `gcc`, `ld`, `grub2-mkrescue`, `xorriso`, `mtools`, `qemu-system-x86_64`.
+
+```bash
+cd ~/Projects/zerOS
+
+make              # build/zeros.iso üretir
+make run          # QEMU penceresi + seri konsol (gerçek VGA metin ekranı)
+make run-headless # ekransız, seri konsol terminalde
+make test         # seri + PS/2 klavye uçtan uca duman testi
+make clean
+```
+
+Seri konsola komut beslemek için:
+
+```bash
+(sleep 0.6; printf 'info\nmemtest\nreboot\n') | \
+  qemu-system-x86_64 -cdrom build/zeros.iso -m 64M \
+  -serial stdio -monitor none -display none -no-reboot
+```
+
+## Depo düzeni
+
+```
+boot/grub/grub.cfg          GRUB menü girdisi
+linker.ld                   1 MiB'e bağlanan ELF64 kernel
+Makefile                    derleme, ISO, QEMU ve test hedefleri
+docs/ARCHITECTURE.md        çekirdek mimarisi ve Linux benzerliği
+docs/ROADMAP.md             sürüm yol haritası (kullanıcı alanı, VFS, ZWM)
+scripts/test.sh             uçtan uca duman testi
+scripts/test-keyboard.py    PS/2 klavye testi (QEMU sendkey)
+kernel/zerox.c              kernel_main ve önyükleme sırası
+kernel/shell.c              çekirdek kabuğu
+kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
+                            seri, VGA, sayfalama
+kernel/mm/                  PMM (bitmap) ve kheap (first-fit + coalesce)
+kernel/lib/                 string ve kprintf
+kernel/drivers/             birleşik konsol (VGA + seri)
+kernel/include/zerox/       başlıklar
+```
+
+## Bilinen sınırlar (0.1.0)
+
+- Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; PMM 512 MiB'a kadar izler.
+- Kullanıcı alanı (ring 3), sistem çağrıları, süreçler ve zamanlayıcı hazır değil; GDT/TSS altyapısı bunun için hazır.
+- Dosya sistemi, disk sürücüsü, ağ ve terminal pencere yöneticisi henüz yok.
+- Seri giriş anketle (polling) okunur; klavye kesmeyle gelir.
+- Çekirdek yığını (heap) önyüklemede tek parça ayrılır, en fazla 16 MiB.
+
+Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).

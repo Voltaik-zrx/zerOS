@@ -1,0 +1,75 @@
+#include <zerox/types.h>
+#include <zerox/console.h>
+#include <zerox/kprintf.h>
+#include <zerox/multiboot.h>
+#include <zerox/gdt.h>
+#include <zerox/idt.h>
+#include <zerox/pic.h>
+#include <zerox/timer.h>
+#include <zerox/keyboard.h>
+#include <zerox/pmm.h>
+#include <zerox/paging.h>
+#include <zerox/kheap.h>
+#include <zerox/shell.h>
+#include <zerox/version.h>
+#include <zerox/io.h>
+
+uint32_t g_boot_magic;
+struct multiboot_info *g_mbi;
+
+void kernel_main(uint32_t magic, struct multiboot_info *mbi)
+{
+    console_init();
+    g_boot_magic = magic;
+    g_mbi = mbi;
+
+    kprintf("\n");
+    kprintf("============================================================\n");
+    kprintf("  ZerOS / Zerox kernel %s  (x86_64, 64-bit long mode)\n", ZEROX_VERSION);
+    kprintf("  built %s %s\n", __DATE__, __TIME__);
+    kprintf("============================================================\n");
+
+    if (magic != MULTIBOOT_BOOTLOADER_MAGIC) {
+        kpanic("bad multiboot magic 0x%08x (expected 0x%08x)",
+               magic, MULTIBOOT_BOOTLOADER_MAGIC);
+    }
+    if (mbi == NULL) {
+        kpanic("multiboot info pointer is NULL");
+    }
+
+    if (mbi->flags & MULTIBOOT_INFO_BOOT_LOADER_NAME) {
+        kprintf("[boot] loader: %s\n",
+                (const char *)(uintptr_t)mbi->boot_loader_name);
+    }
+    if (mbi->flags & MULTIBOOT_INFO_CMDLINE) {
+        kprintf("[boot] cmdline: %s\n",
+                (const char *)(uintptr_t)mbi->cmdline);
+    }
+
+    gdt_init();
+    kprintf("[cpu] GDT + 64-bit TSS loaded (kernel/user segments, ring-0 stack)\n");
+
+    idt_init();
+    kprintf("[cpu] IDT loaded (32 exception + 16 IRQ gates)\n");
+
+    pmm_init(magic, mbi);
+    struct pmm_stats ps = pmm_get_stats();
+    kprintf("[mem] PMM: %lu KiB usable detected, %lu pages tracked (%lu KiB), "
+            "%lu free (%lu KiB)\n",
+            ps.total_bytes >> 10, (uint64_t)ps.total_pages,
+            ps.usable_bytes >> 10, (uint64_t)ps.free_pages,
+            ((uint64_t)ps.free_pages * PMM_PAGE_SIZE) >> 10);
+
+    paging_init();
+    kheap_init();
+
+    pic_init();
+    timer_init(TIMER_HZ);
+    keyboard_init();
+    kprintf("[irq] 8259 PIC remapped (0x20/0x28), PIT %u Hz, PS/2 keyboard\n",
+            (uint32_t)TIMER_HZ);
+
+    sti();
+    kprintf("[boot] interrupts enabled; starting kernel shell\n\n");
+    shell_run();
+}

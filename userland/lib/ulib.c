@@ -65,6 +65,17 @@ int strcmp(const char *a, const char *b)
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
+char *strchr(const char *s, int c)
+{
+    while (*s != '\0') {
+        if (*s == (char)c) {
+            return (char *)s;
+        }
+        s++;
+    }
+    return (c == 0) ? (char *)s : 0;
+}
+
 void putchar(char c)
 {
     (void)write(1, &c, 1);

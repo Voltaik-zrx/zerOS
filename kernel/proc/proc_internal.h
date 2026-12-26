@@ -31,6 +31,4 @@ int copy_from_user(void *dst, uint64_t uaddr, size_t n);
 int copy_to_user(uint64_t uaddr, const void *src, size_t n);
 int copy_user_string(char *dst, uint64_t uaddr, size_t max);
 
-const uint8_t *proc_lookup_program(const char *name, size_t *len);
-
 #endif

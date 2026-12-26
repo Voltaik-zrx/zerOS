@@ -1,11 +1,11 @@
 /*
- * Zerox processes and round-robin scheduler.
+ * Zerox processes, file descriptors and round-robin scheduler.
  *
  * Task 0 is the kernel shell and runs on the boot stack. Ring-3 tasks have a
- * private PML4 (vmm_create_as) and a 16 KiB kernel stack. Context switches
- * always happen in ring 0 with interrupts disabled; swtch() saves the kernel
- * context and the CPU returns to user mode via iretq from the saved trap
- * frame. Timer IRQs preempt ring-3 tasks only.
+ * private PML4 (vmm_create_as), a 16 KiB kernel stack and a small file
+ * descriptor table. Context switches always happen in ring 0 with interrupts
+ * disabled; swtch() saves the kernel context and the CPU returns to user mode
+ * via iretq from the saved trap frame. Timer IRQs preempt ring-3 tasks only.
  */
 
 #include "proc_internal.h"
@@ -19,11 +19,14 @@
 #include <zerox/console.h>
 #include <zerox/serial.h>
 #include <zerox/keyboard.h>
+#include <zerox/vfs.h>
+#include <zerox/file.h>
 #include <zeros/abi.h>
 #include <zeros/syscall.h>
 
 #define MAX_TASKS 32
 #define TIME_SLICE_TICKS 2
+#define ARGV_STACK_LIMIT 32768ULL
 
 enum task_state {
     TASK_UNUSED = 0,
@@ -49,13 +52,11 @@ struct task {
     uint64_t brk_start;
     uint64_t brk_cur;
     uint64_t mmap_next;
+    struct file *fds[ZEROS_MAX_FDS];
+    struct vfs_node *cwd;
     char name[16];
 };
 
-extern const uint8_t zeros_user_init_elf[];
-extern const size_t zeros_user_init_len;
-extern const uint8_t zeros_user_child_elf[];
-extern const size_t zeros_user_child_len;
 extern uint8_t stack_top[];
 
 static struct task tasks[MAX_TASKS];
@@ -71,30 +72,6 @@ static uint64_t align_down_u64(uint64_t v, uint64_t a)
 static uint64_t align_up_u64(uint64_t v, uint64_t a)
 {
     return (v + a - 1) & ~(a - 1);
-}
-
-const uint8_t *proc_lookup_program(const char *name, size_t *len)
-{
-    if (name == NULL) {
-        return NULL;
-    }
-    /* Accept "init", "/init" and "/bin/init" spellings for built-ins. */
-    if (name[0] == '/') {
-        name++;
-        if (name[0] == 'b' && name[1] == 'i' && name[2] == 'n' &&
-            name[3] == '/') {
-            name += 4;
-        }
-    }
-    if (strcmp(name, "init") == 0) {
-        if (len) *len = zeros_user_init_len;
-        return zeros_user_init_elf;
-    }
-    if (strcmp(name, "child") == 0) {
-        if (len) *len = zeros_user_child_len;
-        return zeros_user_child_elf;
-    }
-    return NULL;
 }
 
 static struct task *find_task(int pid)
@@ -117,22 +94,6 @@ static struct task *alloc_slot(void)
     return NULL;
 }
 
-void proc_init(void)
-{
-    memset(tasks, 0, sizeof(tasks));
-    current = &tasks[0];
-    current->pid = 0;
-    current->ppid = 0;
-    current->state = TASK_RUNNING;
-    current->is_user = 0;
-    current->cr3 = vmm_kernel_pml4();
-    current->kstack_top = (uint64_t)(uintptr_t)stack_top;
-    strncpy(current->name, "kshell", sizeof(current->name) - 1);
-    next_pid = 1;
-    need_resched = 0;
-    gdt_set_kernel_stack(current->kstack_top);
-}
-
 static void copy_name(char *dst, const char *src, size_t cap)
 {
     size_t i = 0;
@@ -143,6 +104,23 @@ static void copy_name(char *dst, const char *src, size_t cap)
         }
     }
     dst[i] = '\0';
+}
+
+void proc_init(void)
+{
+    memset(tasks, 0, sizeof(tasks));
+    current = &tasks[0];
+    current->pid = 0;
+    current->ppid = 0;
+    current->state = TASK_RUNNING;
+    current->is_user = 0;
+    current->cr3 = vmm_kernel_pml4();
+    current->kstack_top = (uint64_t)(uintptr_t)stack_top;
+    current->cwd = vfs_root();
+    strncpy(current->name, "kshell", sizeof(current->name) - 1);
+    next_pid = 1;
+    need_resched = 0;
+    gdt_set_kernel_stack(current->kstack_top);
 }
 
 static void setup_initial_tf(struct task *t, uint64_t entry, uint64_t rsp)
@@ -176,6 +154,8 @@ static struct task *prepare_task_slot(const char *name, uint64_t cr3,
     t->cr3 = cr3;
     t->kstack_base = kstack;
     t->kstack_top = align_down_u64((uint64_t)(uintptr_t)(kstack + TASK_KSTACK_SIZE), 16);
+    t->cwd = (current != NULL && current->cwd != NULL) ? current->cwd
+                                                       : vfs_root();
     copy_name(t->name, name, sizeof(t->name));
     t->ctx.ra = (uint64_t)(uintptr_t)task_launch;
     t->ctx.rsp = t->kstack_top - 8;
@@ -183,50 +163,224 @@ static struct task *prepare_task_slot(const char *name, uint64_t cr3,
     return t;
 }
 
-int proc_spawn(const uint8_t *elf, size_t len, const char *name)
+/* Store argv strings and the NULL-terminated pointer array on the new user
+ * stack. Initial register state carries argc in rdi and argv in rsi. */
+static int write_as_bytes(uint64_t as, uint64_t va, const void *src, size_t n)
 {
-    if (elf == NULL || len == 0) {
-        return -ZE_INVAL;
+    if (va < ZEROS_USER_BASE || va >= ZEROS_USER_TOP ||
+        n > ZEROS_USER_TOP - va) {
+        return -ZE_FAULT;
+    }
+    const uint8_t *s = (const uint8_t *)src;
+    size_t done = 0;
+    while (done < n) {
+        uint64_t a = va + done;
+        uint64_t page = a & ~(VMM_PAGE_SIZE - 1);
+        size_t off = (size_t)(a & (VMM_PAGE_SIZE - 1));
+        size_t chunk = VMM_PAGE_SIZE - off;
+        if (chunk > n - done) {
+            chunk = n - done;
+        }
+        uint64_t pa = 0;
+        uint64_t flags = 0;
+        if (vmm_lookup_as(as, page, &pa, &flags) != VMM_OK ||
+            !(flags & VMM_PAGE_USER) || !(flags & VMM_PAGE_WRITE) ||
+            (flags & VMM_PAGE_HUGE)) {
+            return -ZE_FAULT;
+        }
+        memcpy((void *)(uintptr_t)(pa + off), s + done, chunk);
+        done += chunk;
+    }
+    return 0;
+}
+
+static int setup_argv(uint64_t as, const char *const *argv, int argc,
+                      uint64_t *rsp_out, uint64_t *argv_out, int *argc_out)
+{
+    if (argv == NULL || argc <= 0 || argc > ZEROS_ARG_MAX) {
+        return -ZE_2BIG;
+    }
+    uint64_t offs[ZEROS_ARG_MAX];
+    uint64_t total = 0;
+    for (int i = 0; i < argc; i++) {
+        if (argv[i] == NULL) {
+            return -ZE_INVAL;
+        }
+        size_t len = strlen(argv[i]) + 1;
+        if (len > ZEROS_ARG_LEN) {
+            return -ZE_2BIG;
+        }
+        offs[i] = total;
+        total += (uint64_t)len;
+        if (total > ARGV_STACK_LIMIT) {
+            return -ZE_2BIG;
+        }
+    }
+
+    uint64_t stack_bottom =
+        ZEROS_USER_STACK_TOP - (uint64_t)ZEROS_USER_STACK_PAGES * VMM_PAGE_SIZE;
+    uint64_t str_base = ZEROS_USER_STACK_TOP - total;
+    for (int i = 0; i < argc; i++) {
+        size_t len = strlen(argv[i]) + 1;
+        int rc = write_as_bytes(as, str_base + offs[i], argv[i], len);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+
+    uint64_t ptr_base =
+        align_down_u64(str_base, 8) - (uint64_t)(argc + 1) * sizeof(uint64_t);
+    for (int i = 0; i < argc; i++) {
+        uint64_t uptr = str_base + offs[i];
+        int rc = write_as_bytes(as, ptr_base + (uint64_t)i * sizeof(uint64_t),
+                                &uptr, sizeof(uptr));
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    uint64_t null_ptr = 0;
+    int rc = write_as_bytes(as, ptr_base + (uint64_t)argc * sizeof(uint64_t),
+                            &null_ptr, sizeof(null_ptr));
+    if (rc != 0) {
+        return rc;
+    }
+
+    uint64_t rsp = align_down_u64(ptr_base, 16) - 16;
+    if (rsp < stack_bottom + 64) {
+        return -ZE_2BIG;
+    }
+    *rsp_out = rsp;
+    *argv_out = ptr_base;
+    *argc_out = argc;
+    return 0;
+}
+
+static int spawn_node(struct vfs_node *node, const char *name,
+                      const char *const *argv, int argc)
+{
+    if (node == NULL || node->type != ZDT_FILE || node->data == NULL ||
+        node->size == 0) {
+        return -ZE_NOEXEC;
     }
     if (alloc_slot() == NULL) {
         return -ZE_AGAIN;
     }
+    if (argc <= 0 || argv == NULL) {
+        return -ZE_INVAL;
+    }
+
+    struct file *fin = file_alloc_console(0, ZO_RDONLY);
+    struct file *fout = file_alloc_console(1, ZO_WRONLY);
+    struct file *ferr = file_alloc_console(2, ZO_WRONLY);
+    if (fin == NULL || fout == NULL || ferr == NULL) {
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
+        return -ZE_NOMEM;
+    }
+
     uint8_t *kstack = kmalloc(TASK_KSTACK_SIZE);
     if (kstack == NULL) {
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
         return -ZE_NOMEM;
     }
     uint64_t as = vmm_create_as();
     if (as == 0) {
         kfree(kstack);
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
         return -ZE_NOMEM;
     }
     uint64_t entry = 0;
     uint64_t brk = 0;
-    if (elf_load(as, elf, len, &entry, &brk) != 0) {
+    if (elf_load(as, node->data, node->size, &entry, &brk) != 0) {
         vmm_destroy_as(as);
         kfree(kstack);
-        return -ZE_INVAL;
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
+        return -ZE_NOEXEC;
     }
+    uint64_t argv_va = 0;
+    uint64_t rsp = 0;
+    int out_argc = 0;
+    int arc = setup_argv(as, argv, argc, &rsp, &argv_va, &out_argc);
+    if (arc != 0) {
+        vmm_destroy_as(as);
+        kfree(kstack);
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
+        return arc;
+    }
+
     struct task *t = prepare_task_slot(name, as, kstack);
     if (t == NULL) {
         vmm_destroy_as(as);
         kfree(kstack);
+        file_put(fin);
+        file_put(fout);
+        file_put(ferr);
         return -ZE_AGAIN;
     }
+    t->fds[0] = fin;
+    t->fds[1] = fout;
+    t->fds[2] = ferr;
     t->brk_start = brk;
     t->brk_cur = brk;
-    setup_initial_tf(t, entry, ZEROS_USER_STACK_TOP - 16);
+    setup_initial_tf(t, entry, rsp);
+    t->user_tf.rdi = (uint64_t)out_argc;
+    t->user_tf.rsi = argv_va;
     return t->pid;
+}
+
+int proc_spawn_path(const char *path)
+{
+    if (path == NULL || path[0] == '\0') {
+        return -ZE_NOENT;
+    }
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(vfs_root(), path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    if (node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+    const char *base = path;
+    for (const char *p = path; *p != '\0'; p++) {
+        if (*p == '/') {
+            base = p + 1;
+        }
+    }
+    if (*base == '\0') {
+        base = path;
+    }
+    char name[16];
+    copy_name(name, base, sizeof(name));
+    const char *argv[1] = { name };
+    return spawn_node(node, name, argv, 1);
 }
 
 int proc_spawn_builtin(const char *name)
 {
-    size_t len = 0;
-    const uint8_t *elf = proc_lookup_program(name, &len);
-    if (elf == NULL) {
+    if (name == NULL || name[0] == '\0') {
         return -ZE_NOENT;
     }
-    return proc_spawn(elf, len, name);
+    if (name[0] == '/') {
+        return proc_spawn_path(name);
+    }
+    char path[ZEROS_PATH_MAX];
+    size_t nlen = strlen(name);
+    if (nlen + 6 >= sizeof(path)) {
+        return -ZE_NAMETOOLONG;
+    }
+    memcpy(path, "/bin/", 5);
+    memcpy(path + 5, name, nlen + 1);
+    return proc_spawn_path(path);
 }
 
 static void task_launch(void)
@@ -307,6 +461,12 @@ static void terminate_current(int code)
     if (t == NULL || t->pid == 0) {
         kpanic("attempted to terminate kernel shell task");
     }
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (t->fds[i] != NULL) {
+            file_put(t->fds[i]);
+            t->fds[i] = NULL;
+        }
+    }
     /* Orphaned children are re-parented to the kernel shell (pid 0). */
     for (int i = 0; i < MAX_TASKS; i++) {
         if (tasks[i].state != TASK_UNUSED && tasks[i].pid != t->pid &&
@@ -368,9 +528,16 @@ int proc_fork(struct regs *r)
         return -ZE_AGAIN;
     }
     child->ppid = current->pid;
+    child->cwd = current->cwd;
     child->brk_start = current->brk_start;
     child->brk_cur = current->brk_cur;
     child->mmap_next = current->mmap_next;
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (current->fds[i] != NULL) {
+            child->fds[i] = current->fds[i];
+            file_get(child->fds[i]);
+        }
+    }
     child->user_tf = *r;
     child->user_tf.rax = 0;
     child->user_tf.int_no = 0;
@@ -378,15 +545,19 @@ int proc_fork(struct regs *r)
     return child->pid;
 }
 
-int proc_exec(struct regs *r, const char *name)
+int proc_exec(struct regs *r, const char *path,
+              const char *const *argv, int argc)
 {
     if (current == NULL || !current->is_user) {
         return -ZE_INVAL;
     }
-    size_t len = 0;
-    const uint8_t *elf = proc_lookup_program(name, &len);
-    if (elf == NULL) {
-        return -ZE_NOENT;
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(current->cwd, path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    if (node->type != ZDT_FILE) {
+        return (node->type == ZDT_DIR) ? -ZE_ISDIR : -ZE_NOEXEC;
     }
     uint64_t as = vmm_create_as();
     if (as == 0) {
@@ -394,10 +565,19 @@ int proc_exec(struct regs *r, const char *name)
     }
     uint64_t entry = 0;
     uint64_t brk = 0;
-    if (elf_load(as, elf, len, &entry, &brk) != 0) {
+    if (elf_load(as, node->data, node->size, &entry, &brk) != 0) {
         vmm_destroy_as(as);
-        return -ZE_INVAL;
+        return -ZE_NOEXEC;
     }
+    uint64_t argv_va = 0;
+    uint64_t rsp = 0;
+    int out_argc = 0;
+    rc = setup_argv(as, argv, argc, &rsp, &argv_va, &out_argc);
+    if (rc != 0) {
+        vmm_destroy_as(as);
+        return rc;
+    }
+
     uint64_t old_as = current->cr3;
     current->cr3 = as;
     if (vmm_switch_as(as) != VMM_OK) {
@@ -411,14 +591,27 @@ int proc_exec(struct regs *r, const char *name)
     current->brk_start = brk;
     current->brk_cur = brk;
     current->mmap_next = ZEROS_USER_MMAP_BASE;
-    copy_name(current->name, name, sizeof(current->name));
+
+    const char *base = path;
+    for (const char *p = path; *p != '\0'; p++) {
+        if (*p == '/') {
+            base = p + 1;
+        }
+    }
+    if (*base == '\0') {
+        base = path;
+    }
+    copy_name(current->name, base, sizeof(current->name));
+
     struct regs tf;
     memset(&tf, 0, sizeof(tf));
     tf.rip = entry;
     tf.cs = ZEROS_USER_CS;
     tf.rflags = ZEROS_USER_RFLAGS;
-    tf.rsp = ZEROS_USER_STACK_TOP - 16;
+    tf.rsp = rsp;
     tf.ss = ZEROS_USER_DS;
+    tf.rdi = (uint64_t)out_argc;
+    tf.rsi = argv_va;
     *r = tf;
     return 0;
 }
@@ -445,6 +638,12 @@ int proc_waitpid(int pid, int *status)
         if (child != NULL) {
             int cpid = child->pid;
             int code = child->exit_code;
+            for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+                if (child->fds[i] != NULL) {
+                    file_put(child->fds[i]);
+                    child->fds[i] = NULL;
+                }
+            }
             if (child->kstack_base != NULL) {
                 kfree(child->kstack_base);
                 child->kstack_base = NULL;
@@ -610,6 +809,56 @@ int64_t proc_munmap(uint64_t addr, uint64_t len)
         return -ZE_INVAL;
     }
     unmap_free_range(current->cr3, addr, addr + size);
+    return 0;
+}
+
+struct file *proc_fd_get(int fd)
+{
+    if (current == NULL || fd < 0 || fd >= ZEROS_MAX_FDS) {
+        return NULL;
+    }
+    return current->fds[fd];
+}
+
+int proc_fd_install(struct file *f)
+{
+    if (current == NULL || f == NULL) {
+        return -ZE_INVAL;
+    }
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (current->fds[i] == NULL) {
+            current->fds[i] = f;
+            return i;
+        }
+    }
+    return -ZE_MFILE;
+}
+
+int proc_fd_close(int fd)
+{
+    if (current == NULL || fd < 0 || fd >= ZEROS_MAX_FDS ||
+        current->fds[fd] == NULL) {
+        return -ZE_BADF;
+    }
+    file_put(current->fds[fd]);
+    current->fds[fd] = NULL;
+    return 0;
+}
+
+struct vfs_node *proc_cwd_node(void)
+{
+    if (current != NULL && current->cwd != NULL) {
+        return current->cwd;
+    }
+    return vfs_root();
+}
+
+int proc_chdir_node(struct vfs_node *node)
+{
+    if (current == NULL || node == NULL || node->type != ZDT_DIR) {
+        return -ZE_NOTDIR;
+    }
+    current->cwd = node;
     return 0;
 }
 

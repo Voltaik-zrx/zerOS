@@ -29,6 +29,22 @@ fi
     sleep 0.3
     printf 'init\n'
     sleep 2.5
+    printf 'run sh\n'
+    sleep 0.4
+    printf 'ls /bin\n'
+    sleep 0.2
+    printf 'cat /etc/motd\n'
+    sleep 0.2
+    printf 'pwd\n'
+    sleep 0.2
+    printf 'cd /etc\n'
+    sleep 0.2
+    printf 'cat version\n'
+    sleep 0.2
+    printf 'help\n'
+    sleep 0.2
+    printf 'exit\n'
+    sleep 0.4
     printf 'ps\n'
     sleep 0.2
     printf 'echo ZerOS serial shell works\n'
@@ -61,6 +77,7 @@ check "paging: 4-level x86_64"
 check "vmm: dynamic 4 KiB mappings ready"
 check "NX=on"
 check "heap: 0x"
+check "[vfs] Zerofs initramfs:"
 check "interrupts enabled"
 check "zerox> help"
 check "Zerox kernel shell commands:"
@@ -74,9 +91,13 @@ check "init: hello from ring 3, pid=1 ppid=0"
 check "init: user pointer check ok"
 check "init: brk ok"
 check "init: mmap ok"
+check "init: vfs read/stat/lseek/getdents ok"
+check "init: cwd and relative paths ok"
+check "init: fork shares file offsets ok"
 check "init: fork+wait ok status=42"
 check "child: exec ok pid="
 check "init: exec child ok status=7"
+check "init: execve argv + vfs cat ok"
 check "init: sleep ok"
 check "init: worker A"
 check "init: worker B"
@@ -86,6 +107,17 @@ check "init: kernel page protection ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
 check "init: ALL TESTS PASSED"
 check "user: pid 1 exited with status 0"
+check "user: started sh as pid "
+check "sh: ZerOS user shell (type 'help' for commands)"
+check "zsh> ls /bin"
+check "zsh> cat /etc/motd"
+check "zsh> pwd"
+check "zsh> cd /etc"
+check "zsh> cat version"
+check "ZerOS userland initramfs ready"
+check "sh: builtins: cd [DIR], pwd, echo ARGS..., help, exit"
+check "zsh> exit"
+check "sh: bye"
 check "pid=0 ppid=0 state=cur name=kshell *"
 check "ZerOS serial shell works"
 check "zbash: boguscmd: command not found"

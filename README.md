@@ -2,7 +2,7 @@
 
 Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
 
-Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, dinamik bellek yöneticili, ring 3 kullanıcı süreçlerini ve sistem çağrılarını çalıştıran, etkileşimli çekirdek kabuğuna ve Bash uyumlu **zbash** betik diline sahip bir çekirdek.
+Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, dinamik bellek yöneticili, ring 3 kullanıcı süreçlerini, dosya tanımlayıcılarını, salt okunur **Zerofs** initramfs'ini ve sistem çağrılarını çalıştıran; etkileşimli çekirdek kabuğuna, Bash uyumlu **zbash** betik diline ve kullanıcı alanında çalışan `sh`/`cat`/`ls` araçlarına sahip bir çekirdek.
 
 > **Hedef mimari:** x86_64 (64-bit). İlk deneme yanlışlıkla 32-bit planlanmıştı; kullanıcı düzeltmesiyle (2026-12-26) tüm çekirdek 64-bit olarak kuruldu.
 
@@ -17,19 +17,27 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
 - Fiziksel bellek yöneticisi: 4 KiB sayfa, hizalı bitişik ayırma (`pmm_alloc_contiguous_aligned`)
 - Çekirdek yığın (heap) ayırıcısı: `kmalloc`/`kzalloc`/`kfree`, bölme + birleştirme; 64 KiB sanal pencerede başlar ve VMM ile 4 KiB sayfa eşleyerek büyür (64 MiB üst sınır)
 - İstisna dökümü ve `kpanic`: çekirdek sayfa hatasında CR2/erişim nedeni/mevcut eşleme dökümü, ring-3 hatasında yalnız süreci sonlandırma; `#DF` için ayrı IST yığını
+- **VFS ve Zerofs initramfs:**
+  - `kernel/fs/vfs.c`: düğüm ağacı, mutlak/göreli yol çözümleme (`.` ve `..`), `stat`, `getcwd` için yol kurma
+  - `kernel/fs/zerofs.c`: çekirdeğe gömülü salt okunur Zerofs imajını (`scripts/mkzerofs.py`, `scripts/embed_blob.py`) ayrıştırıp düğüm ağacına yükler; dosya baytları imajdan kopyalanmadan gösterilir
+  - `kernel/fs/file.c`: başvuru sayımlı dosya tanımlayıcı nesneleri (`struct file`); görev başına 16 fd, 0/1/2 konsol akışları, `fork` ile paylaşılan açık dosya konumu (offset)
+  - initramfs: `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
 - **Süreçler ve kullanıcı alanı:**
   - görev başına özel PML4 (kullanıcı yuvaları 1..255, çekirdek yuvaları paylaşımlı), 16 KiB çekirdek yığını ve TSS `rsp0`
-  - ELF64 yükleyici; gömülü `userland/init` ve `userland/child` ikilileri (ayrı sayfa hizalı RX/RO/RW segmentleri, kullanıcı yığını)
-  - `int 0x80` sistem çağrıları: `exit`, `read`, `write`, `fork`, `exec`, `waitpid`, `getpid`, `getppid`, `yield`, `sleep`, `ticks`, `brk`, `mmap`, `munmap`; kullanıcı bellek kopyaları sayfa izinleri denetlenerek yapılır
-  - yuvarlak-robin zamanlayıcı: PIT kesmesiyle ring-3 öncelikli zamanlama (2 tick dilim), `fork` için adres alanı kopyalama, `exec` ile görüntü değiştirme, `waitpid` ile zombi toplama
-- Çekirdek görevi (PID 0): VGA klavye ve seri port üzerinden komutlar; `init` komutu gömülü kullanıcı init'ini PID 1 olarak başlatır ve bekler
+  - ELF64 yükleyici; VFS'teki `/bin/*` ikilileri (ayrı sayfa hizalı RX/RO/RW segmentleri, kullanıcı yığını); `exec`/`execve` dosya yolunu çözer, `argv`'yi yeni kullanıcı yığınına yazar, `main(argc, argv)` alır
+  - `int 0x80` sistem çağrıları: `exit`, `read`, `write`, `fork`, `exec`, `waitpid`, `getpid`, `getppid`, `yield`, `sleep`, `ticks`, `brk`, `mmap`, `munmap`, `open`, `close`, `lseek`, `stat`, `getdents`, `chdir`, `getcwd`; kullanıcı bellek kopyaları sayfa izinleri denetlenerek yapılır
+  - yuvarlak-robin zamanlayıcı: PIT kesmesiyle ring-3 öncelikli zamanlama (2 tick dilim), `fork` için adres alanı kopyalama ve fd/cwd paylaşımı, `exec` ile görüntü değiştirme, `waitpid` ile zombi toplama
+- **Kullanıcı alanı araçları:**
+  - `/bin/sh`: satır düzenlemeli (backspace, Ctrl+C ile satır iptali) kullanıcı kabuğu; `cd`, `pwd`, `echo`, `help`, `exit` yerleşikleri; harici komutları `/bin/<ad>` veya yol verilerek `fork` + `execve` + `waitpid` ile çalıştırır (yönlendirme, boru, glob, iş denetimi henüz yok)
+  - `/bin/cat`, `/bin/ls`, `/bin/init`, `/bin/child`
+- Çekirdek görevi (PID 0): VGA klavye ve seri port üzerinden komutlar; `init` komutu `/bin/init` kullanıcı init'ini PID 1 olarak başlatır ve bekler; `sh` veya `run sh` kullanıcı kabuğunu açar
 - **zbash**: çekirdeğe gömülü, süreç gerektirmeyen Bash uyumlu betik kabuğu
   - değişkenler, tırnaklar, genişletmeler, `$((...))`, `$(...)`, konum parametreleri
   - `if/elif/else/fi`, `for`, `while`, `until`, fonksiyonlar, `local`, `break/continue/return`
   - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`)
   - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read`, `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`
   - boru yardımcıları: `cat`, `wc`, `tr`, `grep`, `head`
-- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `init`, `run <ad>`, `ps`, `uptime`, `clear`, `version`, `reboot`, `halt`
+- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `init`, `sh`, `run <ad>`, `ps`, `uptime`, `clear`, `version`, `reboot`, `halt`
 
 Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md).
 
@@ -43,7 +51,7 @@ cd ~/Projects/zerOS
 make              # build/zeros.iso üretir
 make run          # QEMU penceresi + seri konsol (gerçek VGA metin ekranı)
 make run-headless # ekransız, seri konsol terminalde
-make test         # seri + VMM/heap + ring-3 init + PS/2 klavye + zbash testleri
+make test         # seri + VMM/heap + VFS/ring-3 init + kullanıcı sh + PS/2 klavye + zbash testleri
 make clean
 ```
 
@@ -68,15 +76,18 @@ docs/ROADMAP.md             sürüm yol haritası (kullanıcı alanı, VFS, ZWM)
 scripts/test.sh             uçtan uca duman testi
 scripts/test-keyboard.py    PS/2 klavye testi (QEMU sendkey)
 scripts/test-bash.sh        zbash dil testi (seri konsol)
-scripts/embed_elf.py        kullanıcı ELF ikililerini çekirdeğe gömen üretici
+scripts/mkzerofs.py         initramfs ağacını Zerofs imajına paketleyen üretici
+scripts/embed_blob.py       ikili blob'u (Zerofs imajı) çekirdeğe gömen üretici
+initramfs/                  imaja giren metin dosyaları (/etc/motd, /etc/version, /readme.txt)
 kernel/zerox.c              kernel_main ve önyükleme sırası
 kernel/shell.c              etkileşimli kabuk (zbash + çekirdek komutları)
 kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, yerleşikler
+kernel/fs/                  VFS düğüm ağacı, Zerofs imaj ayrıştırıcı, dosya tanımlayıcı nesneleri
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
 kernel/mm/                  PMM (bitmap), VMM (dinamik sayfa tabloları + adres alanları), kheap
-kernel/proc/                görevler, zamanlayıcı, ELF64 yükleyici, sistem çağrıları
-userland/                   freestanding init/child programları, crt0, syscall ve mini libc
+kernel/proc/                görevler, fd/cwd, zamanlayıcı, ELF64 yükleyici, sistem çağrıları
+userland/                   freestanding init/child/sh/cat/ls, crt0, syscall ve mini libc
 userland/user.ld            kullanıcı programlarını 0x8000000000'e bağlayan linker betiği
 kernel/lib/                 string ve kprintf
 kernel/drivers/             birleşik konsol (VGA + seri)
@@ -86,12 +97,12 @@ kernel/include/zerox/       başlıklar
 ## Bilinen sınırlar (0.1.0)
 
 - Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
-- Dosya sistemi, disk sürücüsü, ağ ve terminal pencere yöneticisi henüz yok.
-- Seri giriş anketle (polling) okunur; klavye kesmeyle gelir.
+- Dosya sistemi salt okunur Zerofs initramfs ile sınırlıdır: yazılabilir dosya sistemi, ramfs, ATA/disk sürücüsü, mount noktaları, boru (`pipe`), aygıt dosyaları, ağ ve terminal pencere yöneticisi henüz yok.
+- Seri giriş anketle (polling) okunur; klavye kesmeyle gelir. Kullanıcı `read(0, ...)` giriş beklerken süreç `proc_sleep` ile uyur, böylece diğer kullanıcı görevleri çalışmaya devam eder.
 - Kheap 64 KiB sanal pencerede başlar ve talep geldikçe VMM ile büyür; hazırda bekleyen sayfa havuzu veya slab önbellek yoktur, büyüyen heap sayfaları geri verilmez.
 - Çekirdek hâlâ 1 MiB'de kimlik eşlemeli çalışır; yüksek yarıya (higher-half) taşınmadı. Düşük 1 GiB eşlemesi kullanıcı adres alanlarına süpervizör olarak paylaştırılır, ring 3 erişemez.
 - Talep üzerine sayfalama ve copy-on-write yoktur: `fork` kullanıcı sayfalarını istekli (eager) kopyalar, `brk`/`mmap` sayfaları önceden eşler. Ring-3 sayfa hatası yalnız süreci sonlandırır; çekirdek sayfa hatası tanılama sonrası `kpanic` eder.
-- Sinyal, tam dosya tanımlayıcı tablosu, sanal dosya sistemi, kullanıcı kabuğu ve iş denetimi yoktur. `read`/`write` yalnız konsol fd 0/1/2 üzerinde çalışır; `exec` gömülü program adlarıyla (`init`, `child`) sınırlıdır.
-- zbash komutları çekirdek içinde yürütülür; harici program, gerçek dosya sistemi, arka plan işi, here-doc ve glob yoktur. Yönlendirme dosyaları oturumluk RAM dosyalarıdır.
+- Sinyal, iş denetimi, `dup`/`dup2`/`pipe`/`fcntl`, tam POSIX fd semantiği (ör. `O_APPEND` yazma, `O_CREAT`/`O_TRUNC` yazma) ve kalıcı dosya sistemi yoktur. Kullanıcı alanında 16 fd vardır (0/1/2 konsol); `open`/`read`/`lseek`/`stat`/`getdents`/`chdir`/`getcwd` salt okunur VFS üzerinde çalışır, yazma denemeleri `-EROFS`/`-EBADF` döner. `execve` en fazla 16 argüman, 128 bayt/argüman kabul eder.
+- `/bin/sh` kullanıcı kabuğu basit tutuldu: tırnak, değişken, yönlendirme, boru, glob ve arka plan işi yoktur; yalnız boşlukla ayrılmış sözcükler, yerleşikler ve `/bin` harici komutları vardır. Gelişmiş betik dili hâlâ çekirdek içindeki zbash'tır; komutları PID 0 kabuğunda yürütülür ve RAM dosyalarını kullanır.
 
 Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).

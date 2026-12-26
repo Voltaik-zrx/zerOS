@@ -1,5 +1,6 @@
 /*
- * Zerox int 0x80 syscall layer and checked user-memory copies.
+ * Zerox int 0x80 syscall layer, file descriptor operations and checked
+ * user-memory copies.
  *
  * User addresses live in the current task's private PML4 slots 1..255. The
  * kernel identity-maps physical memory, so a translated user page can be
@@ -9,6 +10,8 @@
 
 #include "proc_internal.h"
 #include <zerox/vmm.h>
+#include <zerox/vfs.h>
+#include <zerox/file.h>
 #include <zerox/console.h>
 #include <zerox/keyboard.h>
 #include <zerox/serial.h>
@@ -116,11 +119,8 @@ int copy_user_string(char *dst, uint64_t uaddr, size_t max)
     return -1;
 }
 
-static int64_t sys_write(int fd, uint64_t buf, size_t len)
+static int64_t console_write_user(uint64_t buf, size_t len)
 {
-    if (fd != 1 && fd != 2) {
-        return -ZE_INVAL;
-    }
     if (len == 0) {
         return 0;
     }
@@ -142,50 +142,325 @@ static int64_t sys_write(int fd, uint64_t buf, size_t len)
     return (int64_t)done;
 }
 
-static int64_t sys_read(int fd, uint64_t buf, size_t len)
+static int64_t console_read_user(uint64_t buf, size_t len)
 {
-    if (fd != 0) {
-        return -ZE_INVAL;
-    }
     if (len == 0) {
         return 0;
     }
     char tmp[128];
-    size_t got = 0;
     size_t limit = len < sizeof(tmp) ? len : sizeof(tmp);
+    size_t got = 0;
     for (;;) {
         int c = keyboard_getchar();
         if (c < 0) {
             c = serial_getchar();
         }
-        if (c < 0) {
-            if (got > 0) {
-                break;
+        if (c >= 0) {
+            tmp[got++] = (char)c;
+            while (got < limit) {
+                int more = keyboard_getchar();
+                if (more < 0) {
+                    more = serial_getchar();
+                }
+                if (more < 0) {
+                    break;
+                }
+                tmp[got++] = (char)more;
             }
-            __asm__ volatile("sti\n\thlt\n\tcli" ::: "memory");
-            continue;
-        }
-        tmp[got++] = (char)c;
-        if (got >= limit) {
             break;
         }
-        /* Drain any immediately available bytes. */
-        int more = keyboard_getchar();
-        if (more < 0) {
-            more = serial_getchar();
-        }
-        if (more < 0) {
+        if (got > 0) {
             break;
         }
-        tmp[got++] = (char)more;
-        if (got >= limit) {
-            break;
-        }
+        /* Sleep instead of spinning in ring 0 so other user tasks run. */
+        proc_sleep(10);
     }
     if (copy_to_user(buf, tmp, got) != 0) {
         return -ZE_FAULT;
     }
     return (int64_t)got;
+}
+
+static int64_t sys_read(int fd, uint64_t buf, size_t len)
+{
+    if (len == 0) {
+        return 0;
+    }
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL || !file_readable(f)) {
+        return -ZE_BADF;
+    }
+    if (f->type == FILE_TYPE_CONSOLE) {
+        return console_read_user(buf, len);
+    }
+    if (f->type != FILE_TYPE_NODE) {
+        return -ZE_INVAL;
+    }
+    if (f->node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+
+    char tmp[256];
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > sizeof(tmp)) {
+            chunk = sizeof(tmp);
+        }
+        int64_t n = vfs_read_node(f->node, f->offset, tmp, chunk);
+        if (n < 0) {
+            return n;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (copy_to_user(buf + done, tmp, (size_t)n) != 0) {
+            return -ZE_FAULT;
+        }
+        f->offset += (uint64_t)n;
+        done += (size_t)n;
+        if ((size_t)n < chunk) {
+            break;
+        }
+    }
+    return (int64_t)done;
+}
+
+static int64_t sys_write(int fd, uint64_t buf, size_t len)
+{
+    if (len == 0) {
+        return 0;
+    }
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL || !file_writable(f)) {
+        return -ZE_BADF;
+    }
+    if (f->type == FILE_TYPE_CONSOLE) {
+        return console_write_user(buf, len);
+    }
+    if (f->type != FILE_TYPE_NODE) {
+        return -ZE_INVAL;
+    }
+    if (f->node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+    if (!f->node->writable) {
+        return -ZE_ROFS;
+    }
+    return -ZE_INVAL;
+}
+
+static int64_t sys_open(const char *path, int flags)
+{
+    int acc = flags & ZO_ACCMODE;
+    if (acc != ZO_RDONLY && acc != ZO_WRONLY && acc != ZO_RDWR) {
+        return -ZE_INVAL;
+    }
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(proc_cwd_node(), path, &node);
+    if (rc != 0) {
+        if (rc == -ZE_NOENT && (flags & ZO_CREAT)) {
+            return -ZE_ROFS;
+        }
+        return rc;
+    }
+    if (node->type == ZDT_DIR) {
+        if (acc != ZO_RDONLY) {
+            return -ZE_ISDIR;
+        }
+        if (flags & ZO_TRUNC) {
+            return -ZE_ISDIR;
+        }
+    } else {
+        if (acc != ZO_RDONLY && !node->writable) {
+            return -ZE_ROFS;
+        }
+        if ((flags & ZO_TRUNC) && !node->writable) {
+            return -ZE_ROFS;
+        }
+    }
+    struct file *f = file_alloc_node(node, flags);
+    if (f == NULL) {
+        return -ZE_NOMEM;
+    }
+    int fd = proc_fd_install(f);
+    if (fd < 0) {
+        file_put(f);
+        return fd;
+    }
+    return fd;
+}
+
+static int64_t sys_lseek(int fd, int64_t off, int whence)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL) {
+        return -ZE_BADF;
+    }
+    if (f->type != FILE_TYPE_NODE) {
+        return -ZE_SPIPE;
+    }
+    if (f->node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+    uint64_t base = 0;
+    switch (whence) {
+    case ZSEEK_SET:
+        base = 0;
+        break;
+    case ZSEEK_CUR:
+        base = f->offset;
+        break;
+    case ZSEEK_END:
+        base = f->node->size;
+        break;
+    default:
+        return -ZE_INVAL;
+    }
+    uint64_t result;
+    if (off < 0) {
+        uint64_t mag = (uint64_t)(-(off + 1)) + 1ULL;
+        if (mag > base) {
+            return -ZE_INVAL;
+        }
+        result = base - mag;
+    } else {
+        uint64_t add = (uint64_t)off;
+        if (add > 0x7FFFFFFFFFFFFFFFULL - base) {
+            return -ZE_INVAL;
+        }
+        result = base + add;
+    }
+    f->offset = result;
+    return (int64_t)result;
+}
+
+static int64_t sys_stat_path(const char *path, uint64_t ubuf)
+{
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(proc_cwd_node(), path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    struct zeros_stat st;
+    st.type = node->type;
+    st.reserved = 0;
+    st.size = node->size;
+    if (copy_to_user(ubuf, &st, sizeof(st)) != 0) {
+        return -ZE_FAULT;
+    }
+    return 0;
+}
+
+static int64_t sys_getdents(int fd, uint64_t ubuf, size_t len)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL || !file_readable(f)) {
+        return -ZE_BADF;
+    }
+    if (f->type != FILE_TYPE_NODE || f->node->type != ZDT_DIR) {
+        return -ZE_NOTDIR;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    size_t entry_size = sizeof(struct zeros_dirent);
+    size_t max_entries = len / entry_size;
+    if (max_entries == 0) {
+        return -ZE_INVAL;
+    }
+    uint64_t idx = f->offset;
+    size_t written = 0;
+    struct zeros_dirent ent;
+    while (written / entry_size < max_entries) {
+        struct vfs_node *child = f->node->children;
+        for (uint64_t i = 0; child != NULL && i < idx; i++) {
+            child = child->next;
+        }
+        if (child == NULL) {
+            break;
+        }
+        memset(&ent, 0, sizeof(ent));
+        ent.type = child->type;
+        strncpy(ent.name, child->name, ZEROS_NAME_MAX - 1);
+        if (copy_to_user(ubuf + written, &ent, entry_size) != 0) {
+            return -ZE_FAULT;
+        }
+        written += entry_size;
+        idx++;
+    }
+    f->offset = idx;
+    return (int64_t)written;
+}
+
+static int64_t sys_chdir_path(const char *path)
+{
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(proc_cwd_node(), path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    if (node->type != ZDT_DIR) {
+        return -ZE_NOTDIR;
+    }
+    return proc_chdir_node(node);
+}
+
+static int64_t sys_getcwd(uint64_t ubuf, size_t len)
+{
+    char path[ZEROS_PATH_MAX];
+    long n = vfs_build_path(proc_cwd_node(), path, sizeof(path));
+    if (n < 0) {
+        return n;
+    }
+    if (len < (size_t)n) {
+        return -ZE_RANGE;
+    }
+    if (copy_to_user(ubuf, path, (size_t)n) != 0) {
+        return -ZE_FAULT;
+    }
+    return (int64_t)n;
+}
+
+#define EXEC_ARG_MAX ZEROS_ARG_MAX
+#define EXEC_ARG_LEN ZEROS_ARG_LEN
+
+static int copy_exec_argv(uint64_t uargv, const char *path,
+                          char (*storage)[EXEC_ARG_LEN],
+                          const char **ptrs, int *argc_out)
+{
+    int argc = 0;
+    if (uargv != 0) {
+        for (;;) {
+            if (argc >= EXEC_ARG_MAX) {
+                return -ZE_2BIG;
+            }
+            uint64_t up = 0;
+            if (copy_from_user(&up, uargv + (uint64_t)argc * sizeof(uint64_t),
+                               sizeof(up)) != 0) {
+                return -ZE_FAULT;
+            }
+            if (up == 0) {
+                break;
+            }
+            if (copy_user_string(storage[argc], up, EXEC_ARG_LEN) != 0) {
+                return -ZE_FAULT;
+            }
+            ptrs[argc] = storage[argc];
+            argc++;
+        }
+    }
+    if (argc == 0) {
+        size_t len = strlen(path) + 1;
+        if (len > EXEC_ARG_LEN) {
+            return -ZE_NAMETOOLONG;
+        }
+        memcpy(storage[0], path, len);
+        ptrs[0] = storage[0];
+        argc = 1;
+    }
+    *argc_out = argc;
+    return 0;
 }
 
 void syscall_dispatch(struct regs *r)
@@ -214,12 +489,20 @@ void syscall_dispatch(struct regs *r)
         ret = proc_fork(r);
         break;
     case SYS_EXEC: {
-        char name[64];
-        if (copy_user_string(name, a1, sizeof(name)) != 0) {
+        char path[ZEROS_PATH_MAX];
+        if (copy_user_string(path, a1, sizeof(path)) != 0) {
             ret = -ZE_FAULT;
-        } else {
-            ret = proc_exec(r, name);
+            break;
         }
+        char arg_store[EXEC_ARG_MAX][EXEC_ARG_LEN];
+        const char *arg_ptrs[EXEC_ARG_MAX];
+        int argc = 0;
+        int arc = copy_exec_argv(a2, path, arg_store, arg_ptrs, &argc);
+        if (arc != 0) {
+            ret = arc;
+            break;
+        }
+        ret = proc_exec(r, path, arg_ptrs, argc);
         break;
     }
     case SYS_WAITPID: {
@@ -261,6 +544,45 @@ void syscall_dispatch(struct regs *r)
         break;
     case SYS_MUNMAP:
         ret = proc_munmap(a1, a2);
+        break;
+    case SYS_OPEN: {
+        char path[ZEROS_PATH_MAX];
+        if (copy_user_string(path, a1, sizeof(path)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = sys_open(path, (int)a2);
+        }
+        break;
+    }
+    case SYS_CLOSE:
+        ret = proc_fd_close((int)a1);
+        break;
+    case SYS_LSEEK:
+        ret = sys_lseek((int)a1, (int64_t)a2, (int)a3);
+        break;
+    case SYS_STAT: {
+        char path[ZEROS_PATH_MAX];
+        if (copy_user_string(path, a1, sizeof(path)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = sys_stat_path(path, a2);
+        }
+        break;
+    }
+    case SYS_GETDENTS:
+        ret = sys_getdents((int)a1, a2, (size_t)a3);
+        break;
+    case SYS_CHDIR: {
+        char path[ZEROS_PATH_MAX];
+        if (copy_user_string(path, a1, sizeof(path)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = sys_chdir_path(path);
+        }
+        break;
+    }
+    case SYS_GETCWD:
+        ret = sys_getcwd(a1, (size_t)a2);
         break;
     default:
         (void)a5;

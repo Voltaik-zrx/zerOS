@@ -13,8 +13,12 @@
 #include <zerox/kheap.h>
 #include <zerox/shell.h>
 #include <zerox/proc.h>
+#include <zerox/vfs.h>
 #include <zerox/version.h>
 #include <zerox/io.h>
+
+extern const unsigned char zeros_initramfs[];
+extern const unsigned long zeros_initramfs_len;
 
 uint32_t g_boot_magic;
 struct multiboot_info *g_mbi;
@@ -65,6 +69,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     paging_init();
     vmm_init();
     kheap_init();
+    zerofs_init(zeros_initramfs, zeros_initramfs_len);
     proc_init();
     kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 

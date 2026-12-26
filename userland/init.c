@@ -56,7 +56,144 @@ int main(void)
     }
     puts("init: mmap ok\n");
 
+    /* VFS / initramfs / file descriptor tests. */
+    struct zeros_stat info;
+    if (stat("/etc/motd", &info) < 0 || info.type != ZDT_FILE || info.size != 18) {
+        fail("stat motd");
+    }
+    if (stat("/bin", &info) < 0 || info.type != ZDT_DIR) {
+        fail("stat /bin");
+    }
+    if (stat("/no/such", &info) != -ZE_NOENT) {
+        fail("stat missing");
+    }
+
+    int fd = open("/etc/motd", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open motd");
+    }
+    char buf[64];
+    long n = read(fd, buf, sizeof(buf) - 1);
+    if (n != 18 || memcmp(buf, "Welcome to ZerOS!\n", 18) != 0) {
+        fail("read motd");
+    }
+    if (lseek(fd, 0, ZSEEK_SET) != 0 || read(fd, buf, 1) != 1 || buf[0] != 'W') {
+        fail("lseek set");
+    }
+    if (lseek(fd, 0, ZSEEK_END) != 18) {
+        fail("lseek end");
+    }
+    if (lseek(fd, -2, ZSEEK_END) != 16 || read(fd, buf, 2) != 2 ||
+        buf[0] != '!' || buf[1] != '\n') {
+        fail("lseek relative");
+    }
+    if (lseek(fd, -1, ZSEEK_SET) != -ZE_INVAL) {
+        fail("lseek negative");
+    }
+    if (write(fd, "x", 1) != -ZE_BADF) {
+        fail("write read-only fd");
+    }
+    if (close(fd) != 0) {
+        fail("close");
+    }
+    if (close(fd) != -ZE_BADF) {
+        fail("close invalid");
+    }
+    if (open("/no/such", ZO_RDONLY) != -ZE_NOENT) {
+        fail("open missing");
+    }
+    if (open("/etc/motd", ZO_WRONLY) != -ZE_ROFS) {
+        fail("open write rofs");
+    }
+    if (open("/no/such", ZO_RDONLY | ZO_CREAT) != -ZE_ROFS) {
+        fail("open create rofs");
+    }
+
+    fd = open("/bin", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open /bin");
+    }
+    struct zeros_dirent ents[8];
+    int seen_init = 0, seen_child = 0, seen_sh = 0;
+    int seen_cat = 0, seen_ls = 0;
+    for (;;) {
+        long got = getdents(fd, ents, sizeof(ents));
+        if (got < 0) {
+            fail("getdents");
+        }
+        if (got == 0) {
+            break;
+        }
+        long count = got / (long)sizeof(ents[0]);
+        for (long i = 0; i < count; i++) {
+            if (strcmp(ents[i].name, "init") == 0) seen_init = 1;
+            if (strcmp(ents[i].name, "child") == 0) seen_child = 1;
+            if (strcmp(ents[i].name, "sh") == 0) seen_sh = 1;
+            if (strcmp(ents[i].name, "cat") == 0) seen_cat = 1;
+            if (strcmp(ents[i].name, "ls") == 0) seen_ls = 1;
+        }
+    }
+    if (!seen_init || !seen_child || !seen_sh || !seen_cat || !seen_ls) {
+        fail("getdents /bin contents");
+    }
+    if (getdents(fd, ents, 8) != -ZE_INVAL) {
+        fail("getdents small buffer");
+    }
+    if (read(fd, buf, 1) != -ZE_ISDIR) {
+        fail("read directory");
+    }
+    close(fd);
+    puts("init: vfs read/stat/lseek/getdents ok\n");
+
+    char cwd[ZEROS_PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)) <= 0 || strcmp(cwd, "/") != 0) {
+        fail("getcwd root");
+    }
+    if (chdir("/etc") != 0 || getcwd(cwd, sizeof(cwd)) <= 0 ||
+        strcmp(cwd, "/etc") != 0) {
+        fail("chdir /etc");
+    }
+    fd = open("motd", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open relative");
+    }
+    close(fd);
+    if (chdir("/") != 0) {
+        fail("chdir root");
+    }
+    if (chdir("/etc/motd") != -ZE_NOTDIR) {
+        fail("chdir file");
+    }
+    puts("init: cwd and relative paths ok\n");
+
+    /* File descriptors (and open file offsets) are shared across fork. */
+    fd = open("/etc/motd", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open shared fd");
+    }
     int pid = fork();
+    if (pid < 0) {
+        fail("fork shared fd");
+    }
+    if (pid == 0) {
+        char ch = 0;
+        if (read(fd, &ch, 1) != 1 || ch != 'W') {
+            _exit(50);
+        }
+        _exit(0);
+    }
+    int st_child = 0;
+    if (waitpid(pid, &st_child) != pid || st_child != 0) {
+        fail("fork shared fd child");
+    }
+    char ch2 = 0;
+    if (read(fd, &ch2, 1) != 1 || ch2 != 'e') {
+        fail("shared fd offset");
+    }
+    close(fd);
+    puts("init: fork shares file offsets ok\n");
+
+    pid = fork();
     if (pid < 0) {
         fail("fork");
     }
@@ -76,7 +213,7 @@ int main(void)
         fail("fork exec");
     }
     if (pid == 0) {
-        if (exec("child") < 0) {
+        if (exec("/bin/child") < 0) {
             puts("init: exec failed\n");
         }
         _exit(99);
@@ -87,6 +224,25 @@ int main(void)
         fail("exec/waitpid");
     }
     puts("init: exec child ok status=7\n");
+
+    pid = fork();
+    if (pid < 0) {
+        fail("fork execve");
+    }
+    if (pid == 0) {
+        char *args[3];
+        args[0] = "/bin/cat";
+        args[1] = "/etc/motd";
+        args[2] = 0;
+        (void)execve("/bin/cat", args);
+        _exit(98);
+    }
+    st = 0;
+    w = waitpid(pid, &st);
+    if (w != pid || st != 0) {
+        fail("execve cat");
+    }
+    puts("init: execve argv + vfs cat ok\n");
 
     unsigned long t0 = ticks();
     sleep_ms(30);

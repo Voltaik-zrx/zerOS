@@ -40,14 +40,18 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Görev yapısı, 16 KiB çekirdek yığını, `swtch` bağlam değiştirme, PIT ile ring-3 öncelikli yuvarlak-robin zamanlayıcı
 - [x] `fork` (adres alanı istekli kopya), `exec` (gömülü program görüntüsü), `waitpid`, zombi toplama, hata izolasyonu
 - [x] PID 1 gömülü `init` (fork/exec/wait/brk/mmap/sleep/zamanlayıcı öncelik testleri) ve `child`; `init`/`run`/`ps` çekirdek komutları
-- [ ] Sinyaller, tam dosya tanımlayıcı tablosu, boru ve kullanıcı kabuğu (M3/M4 ile)
+- [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
+- [ ] Sinyaller, boru (`pipe`), iş denetimi ve `dup`/`dup2`/`fcntl` (M3/M4 ile)
 
-## M3 — VFS ve Zerofs
+## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
 
-- VFS: mount, dentry/inode benzeri düğümler, dosya tanımlayıcıları, boru (pipe), `/proc` benzeri bilgi düğümleri
-- Salt okunur **Zerofs** (basit blok tabanlı, küçük metadata) + ileride yazılabilir sürüm
-- ATA PIO sürücüsü, GPT/MBR bölüm ayrıştırma, RAM disk
-- initramfs benzeri ilk kullanıcı alanı yükleme
+- [x] VFS düğüm ağacı, mutlak/göreli yol çözümleme (`.`/`..`), `vfs_read_node`, `vfs_build_path`
+- [x] Salt okunur **Zerofs** initramfs imajı (`scripts/mkzerofs.py` + `scripts/embed_blob.py`), önyüklemede ayrıştırma; `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
+- [x] Görev başına `fds[16]` + `cwd`; başvuru sayımlı `struct file`; fork'ta paylaşılan offset, exec'te korunan fd/cwd; konsol fd 0/1/2
+- [x] Sistem çağrıları: `open`, `close`, `lseek`, `stat`, `getdents`, `chdir`, `getcwd`; `exec`/`execve` ile dosyadan yükleme ve `argc`/`argv` aktarımı; giriş bekleyen konsol okuması `proc_sleep` ile zamanlayıcı dostu
+- [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid`), `/bin/cat`, `/bin/ls`
+- [ ] Mount noktaları, boru (`pipe`), aygıt dosyaları, `/proc` benzeri bilgi düğümleri
+- [ ] Yazılabilir Zerofs/ramfs, ATA PIO sürücüsü, GPT/MBR bölüm ayrıştırma, RAM disk
 
 ## M4 — Sürücüler ve terminal altyapısı
 

@@ -32,6 +32,9 @@ C_SOURCES := \
 	kernel/mm/pmm.c \
 	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \
+	kernel/fs/vfs.c \
+	kernel/fs/zerofs.c \
+	kernel/fs/file.c \
 	kernel/proc/proc.c \
 	kernel/proc/elf.c \
 	kernel/proc/syscall.c \
@@ -61,9 +64,12 @@ USER_CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
                 -mcmodel=large -fno-asynchronous-unwind-tables -Iinclude -Iuserland/include
 USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-T,userland/user.ld \
                 -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
-USER_ELFS    := $(BUILD)/user/init.elf $(BUILD)/user/child.elf
+USER_PROGS   := init child sh cat ls
+USER_ELFS    := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
+USER_COMMON_OBJS := $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o
+INITRAMFS_SRC := $(shell find initramfs -type f 2>/dev/null)
 
-OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/user_blobs.o
+OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/initramfs_blob.o
 
 .PHONY: all kernel iso run run-headless test clean
 
@@ -88,7 +94,7 @@ $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) -m64 -c $< -o $@
 
-# Freestanding userland programs embedded into the kernel image.
+# Freestanding userland programs staged into the Zerofs initramfs.
 $(BUILD)/user/crt0.o: userland/lib/crt0.S
 	@mkdir -p $(dir $@)
 	$(CC) -m64 -c $< -o $@
@@ -101,24 +107,24 @@ $(BUILD)/user/ulib.o: userland/lib/ulib.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/user/init.o: userland/init.c
+$(BUILD)/user/%.o: userland/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/user/child.o: userland/child.c
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
+$(BUILD)/user/%.elf: $(BUILD)/user/%.o $(USER_COMMON_OBJS) userland/user.ld
+	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/$*.o $(USER_COMMON_OBJS)
 
-$(BUILD)/user/init.elf: $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/init.o userland/user.ld
-	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/init.o
+$(BUILD)/initramfs.img: $(USER_ELFS) scripts/mkzerofs.py $(INITRAMFS_SRC)
+	@rm -rf $(BUILD)/initramfs-root
+	@mkdir -p $(BUILD)/initramfs-root/bin
+	@cp -r initramfs/. $(BUILD)/initramfs-root/
+	@for prog in $(USER_PROGS); do cp $(BUILD)/user/$$prog.elf $(BUILD)/initramfs-root/bin/$$prog; done
+	python3 scripts/mkzerofs.py $@ $(BUILD)/initramfs-root
 
-$(BUILD)/user/child.elf: $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/child.o userland/user.ld
-	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/child.o
+$(BUILD)/initramfs_blob.c: $(BUILD)/initramfs.img scripts/embed_blob.py
+	python3 scripts/embed_blob.py $@ zeros_initramfs $<
 
-$(BUILD)/user_blobs.c: $(USER_ELFS) scripts/embed_elf.py
-	python3 scripts/embed_elf.py $@ init=$(BUILD)/user/init.elf child=$(BUILD)/user/child.elf
-
-$(BUILD)/user_blobs.o: $(BUILD)/user_blobs.c
+$(BUILD)/initramfs_blob.o: $(BUILD)/initramfs_blob.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 iso: $(ISO)

@@ -22,6 +22,41 @@ long read(int fd, void *buf, unsigned long len)
     return syscall6(SYS_READ, fd, (long)buf, (long)len, 0, 0, 0);
 }
 
+int open(const char *path, int flags)
+{
+    return (int)syscall6(SYS_OPEN, (long)path, flags, 0, 0, 0, 0);
+}
+
+int close(int fd)
+{
+    return (int)syscall6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
+}
+
+long lseek(int fd, long offset, int whence)
+{
+    return syscall6(SYS_LSEEK, fd, offset, whence, 0, 0, 0);
+}
+
+int stat(const char *path, struct zeros_stat *st)
+{
+    return (int)syscall6(SYS_STAT, (long)path, (long)st, 0, 0, 0, 0);
+}
+
+long getdents(int fd, struct zeros_dirent *buf, unsigned long len)
+{
+    return syscall6(SYS_GETDENTS, fd, (long)buf, (long)len, 0, 0, 0);
+}
+
+int chdir(const char *path)
+{
+    return (int)syscall6(SYS_CHDIR, (long)path, 0, 0, 0, 0, 0);
+}
+
+long getcwd(char *buf, unsigned long len)
+{
+    return syscall6(SYS_GETCWD, (long)buf, (long)len, 0, 0, 0, 0);
+}
+
 int fork(void)
 {
     return (int)syscall6(SYS_FORK, 0, 0, 0, 0, 0, 0);
@@ -30,6 +65,11 @@ int fork(void)
 int exec(const char *path)
 {
     return (int)syscall6(SYS_EXEC, (long)path, 0, 0, 0, 0, 0);
+}
+
+int execve(const char *path, char *const argv[])
+{
+    return (int)syscall6(SYS_EXEC, (long)path, (long)argv, 0, 0, 0, 0);
 }
 
 int waitpid(int pid, int *status)

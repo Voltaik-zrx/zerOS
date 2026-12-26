@@ -143,7 +143,7 @@ static void cmd_run_user(const char *name)
 {
     int pid = proc_spawn_builtin(name);
     if (pid < 0) {
-        kprintf("user: cannot start '%s' (error %d)\n", name, pid);
+        kprintf("user: cannot start '%s' from /bin (error %d)\n", name, pid);
         return;
     }
     kprintf("user: started %s as pid %d\n", name, pid);
@@ -164,8 +164,9 @@ static void cmd_help(void)
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
     kprintf("  vmmtest         run dynamic page-table self-test\n");
-    kprintf("  init            run built-in ring-3 userland init (pid 1)\n");
-    kprintf("  run <name>      run built-in user program (init, child)\n");
+    kprintf("  init            run /bin/init userland self-test\n");
+    kprintf("  sh              run /bin/sh interactive user shell\n");
+    kprintf("  run <name>      run /bin/<name> (init, child, sh, cat, ls)\n");
     kprintf("  ps              list processes\n");
     kprintf("  uptime          time since boot (PIT ticks)\n");
     kprintf("  clear           clear VGA text screen\n");
@@ -634,9 +635,13 @@ static int shell_command_cb(void *user, int argc, char **argv)
         cmd_run_user("init");
         return 0;
     }
+    if (strcmp(cmd, "sh") == 0) {
+        cmd_run_user("sh");
+        return 0;
+    }
     if (strcmp(cmd, "run") == 0) {
         if (argc < 2) {
-            kprintf("usage: run <name>  (init, child)\n");
+            kprintf("usage: run <name>  (/bin: init, child, sh, cat, ls)\n");
         } else {
             cmd_run_user(argv[1]);
         }

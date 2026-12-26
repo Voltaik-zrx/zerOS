@@ -14,6 +14,7 @@
 #include <zerox/keyboard.h>
 #include <zerox/serial.h>
 #include <zerox/zbash.h>
+#include <zerox/proc.h>
 
 #define SCRIPT_MAX 4096
 
@@ -138,6 +139,23 @@ static void cmd_memtest(void)
     }
 }
 
+static void cmd_run_user(const char *name)
+{
+    int pid = proc_spawn_builtin(name);
+    if (pid < 0) {
+        kprintf("user: cannot start '%s' (error %d)\n", name, pid);
+        return;
+    }
+    kprintf("user: started %s as pid %d\n", name, pid);
+    int status = 0;
+    int rc = proc_waitpid(pid, &status);
+    if (rc < 0) {
+        kprintf("user: waitpid failed (%d)\n", rc);
+    } else {
+        kprintf("user: pid %d exited with status %d\n", rc, status);
+    }
+}
+
 static void cmd_help(void)
 {
     kprintf("Zerox kernel shell commands:\n");
@@ -146,6 +164,9 @@ static void cmd_help(void)
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
     kprintf("  vmmtest         run dynamic page-table self-test\n");
+    kprintf("  init            run built-in ring-3 userland init (pid 1)\n");
+    kprintf("  run <name>      run built-in user program (init, child)\n");
+    kprintf("  ps              list processes\n");
     kprintf("  uptime          time since boot (PIT ticks)\n");
     kprintf("  clear           clear VGA text screen\n");
     kprintf("  version         kernel version and build stamp\n");
@@ -176,6 +197,8 @@ static void cmd_vmmtest(void)
     uint64_t run = pmm_alloc_contiguous(3);
     uint64_t huge = 0;
     uint64_t leaf = 0;
+    uint64_t as = 0;
+    uint64_t as_clone = 0;
     uint64_t got_phys = 0;
     uint64_t got_flags = 0;
     int ok = 1;
@@ -380,7 +403,113 @@ static void cmd_vmmtest(void)
         }
     }
 
+    if (ok) {
+        struct pmm_stats pmm_before3 = pmm_get_stats();
+        struct vmm_stats vmm_before3 = vmm_get_stats();
+        const uint64_t user_va = 0x0000008000000000ULL;
+
+        stage = 11; /* private user address space + switch + destroy */
+        pa = pmm_alloc_page();
+        if (pa == 0) {
+            ok = 0;
+        }
+        if (ok) {
+            fill_pattern((uint8_t *)(uintptr_t)pa, VMM_PAGE_SIZE, 0x91);
+            as = vmm_create_as();
+            if (as == 0 ||
+                vmm_map_as(as, user_va, pa, VMM_USER_RW) != VMM_OK ||
+                vmm_lookup(user_va, NULL, NULL) != VMM_ERR_UNMAPPED ||
+                vmm_lookup_as(as, user_va, &got_phys, &got_flags) != VMM_OK ||
+                got_phys != pa || !(got_flags & VMM_PAGE_USER) ||
+                !(got_flags & VMM_PAGE_WRITE) ||
+                vmm_switch_as(as) != VMM_OK ||
+                vmm_current_pml4() != as ||
+                !check_pattern((const uint8_t *)(uintptr_t)user_va,
+                               VMM_PAGE_SIZE, 0x91)) {
+                ok = 0;
+            }
+        }
+        if (ok) {
+            fill_pattern((uint8_t *)(uintptr_t)user_va, VMM_PAGE_SIZE, 0x9C);
+            if (vmm_switch_as(vmm_kernel_pml4()) != VMM_OK ||
+                !check_pattern((const uint8_t *)(uintptr_t)pa,
+                               VMM_PAGE_SIZE, 0x9C) ||
+                vmm_lookup(user_va, NULL, NULL) != VMM_ERR_UNMAPPED) {
+                ok = 0;
+            }
+        }
+        if (ok) {
+            struct pmm_stats pmm_before_clone = pmm_get_stats();
+            struct vmm_stats vmm_before_clone = vmm_get_stats();
+            uint64_t clone_phys = 0;
+            uint64_t clone_flags = 0;
+            if (vmm_switch_as(as) != VMM_OK ||
+                !check_pattern((const uint8_t *)(uintptr_t)user_va,
+                               VMM_PAGE_SIZE, 0x9C)) {
+                ok = 0;
+            }
+            if (ok) {
+                as_clone = vmm_clone_as(as);
+                if (as_clone == 0 ||
+                    vmm_lookup_as(as_clone, user_va, &clone_phys,
+                                  &clone_flags) != VMM_OK ||
+                    clone_phys == pa ||
+                    !(clone_flags & VMM_PAGE_USER) ||
+                    !(clone_flags & VMM_PAGE_WRITE) ||
+                    !check_pattern((const uint8_t *)(uintptr_t)clone_phys,
+                                   VMM_PAGE_SIZE, 0x9C)) {
+                    ok = 0;
+                }
+            }
+            if (ok) {
+                fill_pattern((uint8_t *)(uintptr_t)clone_phys,
+                             VMM_PAGE_SIZE, 0xE3);
+                if (!check_pattern((const uint8_t *)(uintptr_t)pa,
+                                   VMM_PAGE_SIZE, 0x9C) ||
+                    vmm_switch_as(vmm_kernel_pml4()) != VMM_OK) {
+                    ok = 0;
+                }
+            }
+            if (ok && as_clone != 0) {
+                vmm_destroy_as(as_clone);
+                as_clone = 0;
+                struct pmm_stats pmm_after_clone = pmm_get_stats();
+                struct vmm_stats vmm_after_clone = vmm_get_stats();
+                if (pmm_after_clone.free_pages != pmm_before_clone.free_pages ||
+                    vmm_after_clone.table_pages != vmm_before_clone.table_pages ||
+                    vmm_after_clone.mapped_pages != vmm_before_clone.mapped_pages) {
+                    ok = 0;
+                }
+            }
+        }
+        if (ok && as != 0) {
+            vmm_destroy_as(as);
+            as = 0;
+            pa = 0; /* the address space owned and freed the page */
+            struct pmm_stats pmm_after3 = pmm_get_stats();
+            struct vmm_stats vmm_after3 = vmm_get_stats();
+            if (pmm_after3.free_pages != pmm_before3.free_pages ||
+                vmm_after3.table_pages != vmm_before3.table_pages ||
+                vmm_after3.mapped_pages != vmm_before3.mapped_pages ||
+                vmm_after3.pml4_phys != vmm_before3.pml4_phys) {
+                ok = 0;
+            }
+        }
+    }
+
     /* Best-effort cleanup after a failed stage. */
+    if (as_clone != 0) {
+        vmm_destroy_as(as_clone);
+        as_clone = 0;
+    }
+    if (as != 0) {
+        (void)vmm_switch_as(vmm_kernel_pml4());
+        vmm_destroy_as(as);
+        as = 0;
+        pa = 0;
+    } else if (vmm_current_pml4() != vmm_kernel_pml4()) {
+        (void)vmm_switch_as(vmm_kernel_pml4());
+    }
     for (uint32_t i = 0; i < 512; i++) {
         (void)vmm_unmap(base + (uint64_t)i * VMM_PAGE_SIZE);
     }
@@ -406,7 +535,7 @@ static void cmd_vmmtest(void)
 
     if (ok) {
         kprintf("vmmtest: PASS (4 KiB map/lookup/protect/unmap, TLB flush, "
-                "range rollback, 2 MiB split, table reclaim)\n");
+                "range rollback, 2 MiB split, address space clone, table reclaim)\n");
     } else {
         kprintf("vmmtest: FAIL at stage %d\n", stage);
     }
@@ -499,6 +628,22 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "vmmtest") == 0) {
         cmd_vmmtest();
+        return 0;
+    }
+    if (strcmp(cmd, "init") == 0) {
+        cmd_run_user("init");
+        return 0;
+    }
+    if (strcmp(cmd, "run") == 0) {
+        if (argc < 2) {
+            kprintf("usage: run <name>  (init, child)\n");
+        } else {
+            cmd_run_user(argv[1]);
+        }
+        return 0;
+    }
+    if (strcmp(cmd, "ps") == 0) {
+        proc_list();
         return 0;
     }
     if (strcmp(cmd, "uptime") == 0) {

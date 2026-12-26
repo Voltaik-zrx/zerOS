@@ -14,7 +14,7 @@ ISO     := $(BUILD)/zeros.iso
 CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
            -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=small \
-           -Ikernel/include
+           -Ikernel/include -Iinclude
 LDFLAGS := -m elf_x86_64 -T linker.ld -nostdlib -z max-page-size=0x1000
 
 C_SOURCES := \
@@ -32,6 +32,9 @@ C_SOURCES := \
 	kernel/mm/pmm.c \
 	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \
+	kernel/proc/proc.c \
+	kernel/proc/elf.c \
+	kernel/proc/syscall.c \
 	kernel/arch/x86_64/gdt.c \
 	kernel/arch/x86_64/idt.c \
 	kernel/arch/x86_64/pic.c \
@@ -43,7 +46,8 @@ C_SOURCES := \
 
 ASM64_SOURCES := \
 	kernel/arch/x86_64/isr_stubs.S \
-	kernel/arch/x86_64/arch.S
+	kernel/arch/x86_64/arch.S \
+	kernel/arch/x86_64/proc_asm.S
 
 ASM32_SOURCES := \
 	kernel/arch/x86_64/boot.S
@@ -51,7 +55,15 @@ ASM32_SOURCES := \
 C_OBJECTS    := $(patsubst %.c,$(BUILD)/%.o,$(C_SOURCES))
 ASM64_OBJECTS := $(patsubst %.S,$(BUILD)/%.o,$(ASM64_SOURCES))
 ASM32_OBJECTS := $(patsubst %.S,$(BUILD)/%.o,$(ASM32_SOURCES))
-OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS)
+USER_CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
+                -ffreestanding -fno-builtin -fno-stack-protector \
+                -fno-pic -fno-pie -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
+                -mcmodel=large -fno-asynchronous-unwind-tables -Iinclude -Iuserland/include
+USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-T,userland/user.ld \
+                -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
+USER_ELFS    := $(BUILD)/user/init.elf $(BUILD)/user/child.elf
+
+OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/user_blobs.o
 
 .PHONY: all kernel iso run run-headless test clean
 
@@ -75,6 +87,39 @@ $(BUILD)/kernel/arch/x86_64/boot.o: kernel/arch/x86_64/boot.S
 $(BUILD)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) -m64 -c $< -o $@
+
+# Freestanding userland programs embedded into the kernel image.
+$(BUILD)/user/crt0.o: userland/lib/crt0.S
+	@mkdir -p $(dir $@)
+	$(CC) -m64 -c $< -o $@
+
+$(BUILD)/user/syscall.o: userland/lib/syscall.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/ulib.o: userland/lib/ulib.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/init.o: userland/init.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/child.o: userland/child.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/init.elf: $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/init.o userland/user.ld
+	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/init.o
+
+$(BUILD)/user/child.elf: $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/child.o userland/user.ld
+	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o $(BUILD)/user/child.o
+
+$(BUILD)/user_blobs.c: $(USER_ELFS) scripts/embed_elf.py
+	python3 scripts/embed_elf.py $@ init=$(BUILD)/user/init.elf child=$(BUILD)/user/child.elf
+
+$(BUILD)/user_blobs.o: $(BUILD)/user_blobs.c
+	$(CC) $(CFLAGS) -c $< -o $@
 
 iso: $(ISO)
 

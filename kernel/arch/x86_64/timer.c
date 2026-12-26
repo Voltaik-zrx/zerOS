@@ -2,6 +2,7 @@
 #include <zerox/idt.h>
 #include <zerox/pic.h>
 #include <zerox/io.h>
+#include <zerox/proc.h>
 
 #define PIT_CHANNEL0 0x40
 #define PIT_COMMAND  0x43
@@ -13,6 +14,7 @@ static void timer_irq(struct regs *r)
 {
     UNUSED(r);
     ticks++;
+    sched_timer_tick();
 }
 
 void timer_init(uint32_t frequency)

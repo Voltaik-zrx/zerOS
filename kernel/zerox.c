@@ -12,6 +12,7 @@
 #include <zerox/vmm.h>
 #include <zerox/kheap.h>
 #include <zerox/shell.h>
+#include <zerox/proc.h>
 #include <zerox/version.h>
 #include <zerox/io.h>
 
@@ -64,6 +65,8 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     paging_init();
     vmm_init();
     kheap_init();
+    proc_init();
+    kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 
     pic_init();
     timer_init(TIMER_HZ);

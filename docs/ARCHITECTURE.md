@@ -8,12 +8,12 @@ Zerox, Linux'un katmanlı yapısını örnek alan monolitik bir çekirdektir. Am
 |---|---|
 | `arch/x86/` | `kernel/arch/x86_64/` — boot, GDT/IDT, PIC/PIT, sayfalama, sürücüler |
 | `mm/` | `kernel/mm/pmm.c`, `vmm.c`, `kheap.c`; ileride slab ve geri verilebilir heap |
-| `kernel/` (sched, fork, signal) | ileride `kernel/sched/`, ring 3 görevler |
+| `kernel/` (sched, fork, signal) | `kernel/proc/` — görevler, zamanlayıcı, ELF64 yükleyici, `fork`/`exec`/`waitpid`, sistem çağrıları; sinyaller ileride |
 | `fs/` | ileride VFS + Zerofs (salt okunur başlangıç) |
 | `drivers/` | `kernel/drivers/` — konsol; ileride ATA/klavye/seri sürücüleri |
 | `lib/` | `kernel/lib/` — `string`, `kprintf` |
 | kabuk / betik dili | `kernel/zbash/` — şimdilik çekirdek içi; ileride kullanıcı alanına taşınacak |
-| kullanıcı alanı (`init`, kabuk, WM) | ileride `userland/`; `zwm` terminal pencere yöneticisi |
+| kullanıcı alanı (`init`, kabuk, WM) | `userland/` — şimdilik gömülü `init`/`child`; ileride kullanıcı kabuğu ve `zwm` terminal pencere yöneticisi |
 
 Monolitik çekirdek tercih edildi: düşük RAM'de modül yükleme ve dinamik bağlama maliyeti yok, hata ayıklama basit. Sürücüler derleme zamanında çekirdeğe bağlanır.
 
@@ -35,6 +35,10 @@ Sayfa tabloları `boot.S` içinde kurulur; `paging.c` durumu doğrular, EFER.NXE
 | `0x100000–_kernel_end` | Çekirdek görüntüsü, BSS (boot sayfa tabloları, yığın, PMM bitmap) |
 | `_kernel_end` sonrası | PMM sayfa havuzu (VMM tabloları ve kheap sayfaları buradan gelir) |
 | `0xFFFFB00000000000` | Kheap sanal penceresi: 64 KiB başlangıç, VMM ile büyüyerek en fazla 64 MiB |
+| `0x0000008000000000` | Kullanıcı program tabanı (PML4 yuvası 1); ELF `.text`/`.rodata`/`.data` |
+| `0x0000008001000000`'e kadar | Kullanıcı yığını: üstten 64 KiB (16 sayfa), `brk` ile görüntü sonundan büyür |
+| `0x0000008010000000` | Kullanıcı `mmap` bölgesi başlangıcı (`brk` ile çakışmayacak şekilde) |
+| `0x0000800000000000` | Kullanıcı adres sınırı (PML4 yuvası 256); ilk 512 GiB çekirdek alanıdır |
 | Kalan kullanılabilir sayfalar | PMM havuzu (512 MiB'a kadar izlenir) |
 
 - **PMM:** Multiboot bellek haritasındaki `type == 1` bölgeleri 4 KiB sayfa bitleriyle işaretler. İlk 1 MiB ve çekirdek görüntüsü rezerve edilir. `pmm_alloc_page`, `pmm_alloc_contiguous`, `pmm_alloc_contiguous_aligned`, `pmm_free_page`. Hizalı bitişik ayırıcı 2 MiB büyük sayfa gibi hizalar için kullanılır.
@@ -49,17 +53,30 @@ Sayfa tabloları `boot.S` içinde kurulur; `paging.c` durumu doğrular, EFER.NXE
 - **Sayfa tablosu tahsisi:** Eksik ara tablolar PMM'den sıfırlanarak alınır; `vmm_map_range` yarı yolda hata verirse daha önce eklediği sayfaları geri alır. Boş kalan PT/PD/PDPT tabloları `vmm_unmap` sırasında serbest bırakılır; önyükleme tabloları (`boot_*`) asla serbest bırakılmaz. `vmm_get_stats()` tablo sayfası ve 4 KiB eşleme sayılarını verir.
 - **Büyük sayfa bölme:** 4 KiB bir işlem 1 GiB veya 2 MiB büyük eşlemeye denk gelirse VMM önce ilgili üst seviye büyük sayfayı alt seviyeye böler (PS bitini temizleyip 512 girişlik tablo kurar), TLB'yi tümden temizler ve işlemi 4 KiB sayfada yapar. `vmm_map_2m` 2 MiB hizalı fiziksel/sanal adres ister.
 - **TLB ve NX:** Her `map`/`unmap`/`protect` sonrası ilgili sanal adres `invlpg` ile geçersiz kılınır; büyük sayfa bölme veya üst seviye `USER` yükseltmesi CR3 yeniden yüklenerek tüm TLB temizlenir. CPU destekliyorsa `EFER.NXE` açılır; destek yoksa `VMM_PAGE_NX` sessizce düşürülür.
-- **Sınır:** Şu an yalnız etkin çekirdek adres alanı yönetilir; ayrı kullanıcı adres alanı oluşturma/clone, higher-half taşıma, talep üzerine sayfalama ve copy-on-write yoktur. `#PF` işleyicisi hatayı çözmek yerine nedeni ve varsa mevcut eşlemeyi döküp `kpanic` eder.
+- **Adres alanları:** `vmm_create_as` yeni bir PML4 ayırır ve çekirdek yuvalarını (kimlik eşlemeli yuva 0 ve yüksek yarı yuvaları 256..511) paylaşır; kullanıcı yuvaları 1..255 özeldir. `vmm_map_as`/`lookup_as`/`protect_as`/`unmap_as` ve aralık sürümleri hedef PML4 üzerinde çalışır; `vmm_switch_as` CR3 değiştirir. `vmm_clone_as` kullanıcı yaprak sayfalarını fiziksel olarak istekli (eager) kopyalar; `vmm_destroy_as` kullanıcı sayfalarını, ara tabloları ve PML4'ü PMM'e geri verir. Kullanıcı sayfaları hiçbir zaman paylaşılmaz.
+- **Sınır:** Çekirdek hâlâ aşağı yarıda kimlik eşlemeli çalışır (higher-half taşıma yok); talep üzerine sayfalama ve copy-on-write yoktur. Çekirdek `#PF`'si tanılama sonrası `kpanic` eder; ring-3 `#PF`'si ve diğer istisnaları yalnız ilgili süreci sonlandırır.
 
-`vmmtest` komutu 4 KiB map/lookup/protect/unmap, TLB geçersizleştirme, aralık geri alma, 2 MiB bölme ve tablo/fiziksel sayfa geri kazanımını doğrular; `make test` içinde çalışır. İstatistiklerde `mapped_pages` 4 KiB sayfa eşdeğeridir: 2 MiB büyük eşleme 512 sayfa sayılır; büyük sayfa bölmek toplamı değiştirmez.
+`vmmtest` komutu 4 KiB map/lookup/protect/unmap, TLB geçersizleştirme, aralık geri alma, 2 MiB bölme, özel adres alanı oluşturma/klonlama/geri kazanımını doğrular; `make test` içinde çalışır. İstatistiklerde `mapped_pages` 4 KiB sayfa eşdeğeridir: 2 MiB büyük eşleme 512 sayfa sayılır; büyük sayfa bölmek toplamı değiştirmez.
 
 ## CPU ve kesmeler
 
-- **GDT:** 0 boş, `0x08` çekirdek kodu (L=1), `0x10` çekirdek verisi, `0x18` kullanıcı verisi, `0x20` kullanıcı kodu (L=1), `0x28` 64-bit TSS (16 baytlık descriptor). TSS'in `rsp0` alanı ring 3→0 geçişi için 16 KiB çekirdek yığınını, `ist[0]` alanı `#DF` için 8 KiB ayrı IST1 yığınını gösterir.
-- **IDT:** 256 giriş; 0–31 CPU istisnaları, 32–47 8259 PIC IRQ'ları (master `0x20`, slave `0x28`). Kapılar `0x8E` (present, ring 0, interrupt gate); vektör 8 (`#DF`) IST1 kullanır.
+- **GDT:** 0 boş, `0x08` çekirdek kodu (L=1), `0x10` çekirdek verisi, `0x18` kullanıcı verisi, `0x20` kullanıcı kodu (L=1), `0x28` 64-bit TSS (16 baytlık descriptor). TSS'in `rsp0` alanı ring 3→0 geçişi için etkin görevin çekirdek yığınını (PID 0'da 32 KiB önyükleme yığını, kullanıcı görevlerinde 16 KiB), `ist[0]` alanı `#DF` için 8 KiB ayrı IST1 yığınını gösterir.
+- **IDT:** 256 giriş; 0–31 CPU istisnaları, 32–47 8259 PIC IRQ'ları (master `0x20`, slave `0x28`), 128 (`0x80`) DPL 3 sistem çağrısı kapısı. İstisna/IRQ kapıları `0x8E` (present, ring 0, interrupt gate); vektör 8 (`#DF`) IST1 kullanır, sistem çağrısı kapısı `0xEE` (DPL 3) kullanır.
 - **ISR kütükleri:** `isr_stubs.S` her vektör için hata kodu olan/olmayan kısayol üretir; ortak yol 15 GPR'yi `struct regs` düzeninde yığına iter, yığını 16 bayta hizalar, `isr_handler` çağırır ve `iretq` ile döner.
-- **Hata:** İstisnalar vektör adı, hata kodu, RIP/CS/RFLAGS ve GPR'lerle dökülür. `#PF` ayrıca CR2'yi, hatanın türünü (not-present/protection, okuma/yazma, kullanıcı/çekirdek, reserved bit, komut getirme) ve `vmm_lookup` ile mevcut eşlemeyi raporlar; ardından `kpanic` eder.
+- **Hata:** Çekirdek istisnaları vektör adı, hata kodu, RIP/CS/RFLAGS ve GPR'lerle dökülür; `#PF` ayrıca CR2'yi, hatanın türünü (not-present/protection, okuma/yazma, kullanıcı/çekirdek, reserved bit, komut getirme) ve `vmm_lookup` ile mevcut eşlemeyi raporlar; ardından `kpanic` eder. Ring 3'ten gelen istisnalar yalnız ilgili süreci sonlandırır.
 - **Sürücüler:** PIT kanal 0 mod 3, 100 Hz; PS/2 klavye IRQ1 + 256 baytlık ring buffer + US set-1 tuş haritası (Shift destekli); COM1 38400 8N1 anketli giriş/çıkış; VGA 0xB8000 metin tamponu, `0x3D4/0x3D5` imleç.
+
+## Süreçler, kullanıcı alanı ve sistem çağrıları
+
+- **Görevler:** `kernel/proc/proc.c` sabit 32 girişli görev tablosu tutar. PID 0 çekirdek kabuğudur ve önyükleme yığınında koşar. Kullanıcı görevlerinin 16 KiB `kmalloc` çekirdek yığını, özel PML4'ü, kalıcı kaydedicileri tutan `struct context` bağlamı, ilk/kayıtlı kullanıcı çerçevesi (`struct regs`) ve `brk`/`mmap` durumu vardır. `tss.rsp0` her bağlam değişiminde yeni görevin çekirdek yığını tepesine ayarlanır (`gdt_set_kernel_stack`).
+- **Bağlam değişimi:** `proc_asm.S` içindeki `swtch(old, new)` kalıcı kaydedicileri ve dönüş adresini kaydedip yeni çekirdek bağlamına atlar. Yeni görev `task_launch` üzerinden ilk `struct regs` çerçevesini `task_enter_user` ile `iretq` kullanarak ring 3'e döner. Kesmeler bağlam değişimi sırasında kapalıdır; yeni kullanıcı çerçevesi `RFLAGS.IF=1` ile döner.
+- **Zamanlayıcı:** PIT IRQ0 her tick'te uyuyan (`sleep`) görevleri uyandırır ve etkin kullanıcı görevinin dilimini artırır. 2 tick dolunca `sched_on_irq` kesme dönüşünde yuvarlak-robin seçim yapar. Çekirdek modu kesmeleri öncelenmez; çekirdek kabuğu `waitpid`/`yield` ile kooperatif bırakır. Çalışabilir görev yoksa zamanlayıcı `sti; hlt; cli` ile bir sonraki kesmeye kadar bekler.
+- **ELF64 yükleme:** `kernel/proc/elf.c` yalnız statik `ET_EXEC` x86_64 ELF kabul eder. `PT_LOAD` dilimleri sayfa hizalı ayrı izinlerle (RX/RX NX/RW NX) taze PMM sayfalarına yüklenir; dosya baytları kopyalanır, BSS sıfır kalır. Yığın üstten 16 sayfa (64 KiB) eşlenir; girişte `rsp = 0x8001000000 - 16`. Kullanıcı programları `userland/user.ld` ile `0x8000000000` tabanına `-mcmodel=large` ile bağlanır ve `scripts/embed_elf.py` ile çekirdek görüntüsüne gömülür (`init`, `child`).
+- **Sistem çağrısı ABI'si:** `int 0x80` (IDT vektör 128, DPL 3, interrupt gate). Numara `rax`, argümanlar `rdi, rsi, rdx, r10, r8, r9`, dönüş `rax` (negatif hata kodu). Çağrılar `include/zeros/syscall.h` içinde ortaktır: `exit`, `read`, `write`, `fork`, `exec`, `waitpid`, `getpid`, `getppid`, `yield`, `sleep`, `ticks`, `brk`, `mmap`, `munmap`.
+- **Kullanıcı bellek erişimi:** `copy_from_user`/`copy_to_user`/`copy_user_string` adresin `0x8000000000..0x800000000000` aralığında olduğunu ve etkin sayfa tablolarında `USER` (yazma için ayrıca `WRITE`) izni bulunduğunu doğrular; sayfalar fiziksel kimlik eşlemesi üzerinden parça parça kopyalanır. Böylece çekirdek, kullanıcının ham işaretçisine güvenmez.
+- **Süreç işlemleri:** `fork` adres alanını `vmm_clone_as` ile kopyalar ve alt göreve ebeveynin `struct regs` çerçevesini `rax=0` olarak verir. `exec` yeni adres alanı yükleyip CR3'ü değiştirir, eski alanı yok eder ve çağıranın çerçevesini yeni giriş adresine çevirir. `exit` görevi zombi yapar, ebeveyni uyandırır ve çocuklarını PID 0'a devreder; `waitpid` zombi çocuğu toplayıp çekirdek yığınını ve adres alanını serbest bırakır.
+- **Hata yalıtımı:** Ring 3'ten gelen CPU istisnaları (`#PF`, `#GP`, ...) çekirdeği `kpanic` etmez; hata dökümü basılır, süreç `128 + vektör` çıkış koduyla sonlandırılır. Örneğin kullanıcı çekirdek belleğine erişirse `#PF` (protection, user) alır ve yalnız o süreç ölür.
+- **Sınır:** `fork` sayfaları istekli kopyalar (COW yok), `exec` yalnız gömülü adlarla çalışır, sinyal ve tam fd tablosu yoktur; `read`/`write` konsol fd 0/1/2 ile sınırlıdır. Kullanıcı kabuğu ve ZWM bu katmanın üstüne M3/M4/M5'te gelecek.
 
 ## Konsol ve kabuk
 
@@ -77,7 +94,7 @@ Etkileşimli kabuk (`kernel/shell.c`) satırları 4 KiB biriktirir, `zbash_eval`
 - **Durum:** değişkenler, fonksiyonlar (gövde kaynağı çağrıda yeniden ayrıştırılır), fonksiyon başına yerel değişken kareleri, konum parametreleri ve RAM dosyaları `struct zbash` içinde tutulur. RAM dosyaları gerçek dosya sistemi gelene kadar `>`/`>>`/`<` hedefidir.
 - **Yerleşikler ve geri çağrı:** `zb_builtins.c` dil yerleşiklerini, `zb_utilcmds.c` minimal boru araçlarını sağlar; tanınmayan komutlar `zbash_command_cb` geri çağrısına düşer (çekirdek kabuğunda `help`, `info`, `mem`, `reboot` vb.).
 
-Dil kapsamı ve bilinçli sınırlar için [`BASH.md`](BASH.md) dosyasına bakın. İleride `zbash` kullanıcı alanına taşındığında konsol yakalama, RAM dosya ve geri çağrı katmanları dosya tanımlayıcıları, borular ve `exec` ile değiştirilecek; ayrıştırıcı/genişletme/yürütücü çekirdeği korunacaktır.
+Dil kapsamı ve bilinçli sınırlar için [`BASH.md`](BASH.md) dosyasına bakın. `zbash` hâlâ çekirdek içinde (PID 0 kabuğu) çalışır; kullanıcı alanına taşındığında konsol yakalama, RAM dosya ve geri çağrı katmanları dosya tanımlayıcıları, borular ve `exec` ile değiştirilecek; ayrıştırıcı/genişletme/yürütücü çekirdeği korunacaktır.
 
 ## Terminal pencere yöneticisi vizyonu
 

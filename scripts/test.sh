@@ -27,6 +27,10 @@ fi
     sleep 0.1
     printf 'vmmtest\n'
     sleep 0.3
+    printf 'init\n'
+    sleep 2.5
+    printf 'ps\n'
+    sleep 0.2
     printf 'echo ZerOS serial shell works\n'
     sleep 0.1
     printf 'uptime\n'
@@ -64,6 +68,25 @@ check "ZerOS 0.1.0 / Zerox 0.1.0"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
 check "vmmtest: PASS"
+check "address space clone"
+check "user: started init as pid 1"
+check "init: hello from ring 3, pid=1 ppid=0"
+check "init: user pointer check ok"
+check "init: brk ok"
+check "init: mmap ok"
+check "init: fork+wait ok status=42"
+check "child: exec ok pid="
+check "init: exec child ok status=7"
+check "init: sleep ok"
+check "init: worker A"
+check "init: worker B"
+check "init: scheduler preemption ok"
+check "init: address space isolation ok"
+check "init: kernel page protection ok"
+check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
+check "init: ALL TESTS PASSED"
+check "user: pid 1 exited with status 0"
+check "pid=0 ppid=0 state=cur name=kshell *"
 check "ZerOS serial shell works"
 check "zbash: boguscmd: command not found"
 check "zbash (Bash-compatible scripting shell):"

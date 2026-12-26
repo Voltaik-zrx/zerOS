@@ -1,0 +1,86 @@
+#include <zeros/unistd.h>
+
+long syscall6(long nr, long a1, long a2, long a3, long a4, long a5, long a6)
+{
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    __asm__ volatile("int $0x80"
+                     : "+a"(nr)
+                     : "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return nr;
+}
+
+long write(int fd, const void *buf, unsigned long len)
+{
+    return syscall6(SYS_WRITE, fd, (long)buf, (long)len, 0, 0, 0);
+}
+
+long read(int fd, void *buf, unsigned long len)
+{
+    return syscall6(SYS_READ, fd, (long)buf, (long)len, 0, 0, 0);
+}
+
+int fork(void)
+{
+    return (int)syscall6(SYS_FORK, 0, 0, 0, 0, 0, 0);
+}
+
+int exec(const char *path)
+{
+    return (int)syscall6(SYS_EXEC, (long)path, 0, 0, 0, 0, 0);
+}
+
+int waitpid(int pid, int *status)
+{
+    return (int)syscall6(SYS_WAITPID, pid, (long)status, 0, 0, 0, 0);
+}
+
+void _exit(int status)
+{
+    syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);
+    for (;;) {
+    }
+}
+
+int getpid(void)
+{
+    return (int)syscall6(SYS_GETPID, 0, 0, 0, 0, 0, 0);
+}
+
+int getppid(void)
+{
+    return (int)syscall6(SYS_GETPPID, 0, 0, 0, 0, 0, 0);
+}
+
+void yield(void)
+{
+    (void)syscall6(SYS_YIELD, 0, 0, 0, 0, 0, 0);
+}
+
+void sleep_ms(unsigned int ms)
+{
+    (void)syscall6(SYS_SLEEP, ms, 0, 0, 0, 0, 0);
+}
+
+unsigned long ticks(void)
+{
+    return (unsigned long)syscall6(SYS_TICKS, 0, 0, 0, 0, 0, 0);
+}
+
+long brk(void *addr)
+{
+    return syscall6(SYS_BRK, (long)addr, 0, 0, 0, 0, 0);
+}
+
+void *mmap(void *addr, unsigned long len, int prot, int flags)
+{
+    long r = syscall6(SYS_MMAP, (long)addr, (long)len, prot, flags, 0, 0);
+    return (void *)r;
+}
+
+int munmap(void *addr, unsigned long len)
+{
+    return (int)syscall6(SYS_MUNMAP, (long)addr, (long)len, 0, 0, 0, 0);
+}

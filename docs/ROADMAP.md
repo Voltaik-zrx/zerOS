@@ -21,24 +21,26 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - Çok satırlı devam istemi, Ctrl+C iptali, `scripts/test-bash.sh` ve `make test` kapsamı
 - Sonraki adım: M2/M3 ile süreç, dosya tanımlayıcı ve VFS geldiğinde bu dil çekirdeğini kullanıcı alanına taşımak (harici komutlar, gerçek dosyalar, iş kontrolü)
 
-## M1 — Gerçek sanal bellek ve kesme altyapısı (devam ediyor)
+## M1 — Gerçek sanal bellek ve kesme altyapısı (çekirdek çekirdeği tamam; sertleştirme açık)
 
 - [x] Dinamik 4 KiB sayfa tabloları; `vmm_map`/`vmm_map_2m`/`vmm_unmap`/`vmm_protect`/`vmm_lookup`, aralık API'leri, büyük sayfa bölme, TLB yenileme
 - [x] EFER.NXE ve sayfa bazlı NX; `vmmtest` ile harita/koruma/TLB/bölme/geri kazanım doğrulaması (`make test`)
 - [x] `#DF` için IST1 yığını; sayfa hatasında CR2 + hata nedeni + mevcut eşleme dökümü
 - [ ] Çekirdeği yüksek yarıya taşıma (higher-half), fiziksel belleğe ayrı pencere
-- [ ] Talep üzerine (demand) sayfalama, copy-on-write temeli, kullanıcı adres alanı oluşturma/clone
-- [ ] Sayfa hatalarını çözme (şu an tanılama + `kpanic`)
+- [x] Kullanıcı adres alanı oluşturma/clone/yok etme (`vmm_create_as`/`vmm_clone_as`/`vmm_destroy_as`, istekli sayfa kopyası)
+- [ ] Talep üzerine (demand) sayfalama ve copy-on-write
+- [ ] Sayfa hatasını talep üzerine çözme (ring-3 hatası süreci sonlandırır, çekirdek hatası tanılama + `kpanic`)
 - [x] Kheap'i sayfa tabanlı büyüyen bir ayırıcıya çevirme (sanal pencere + VMM ile talep üzerine büyüme, `memtest` 512 KiB genişleme testi)
 - [ ] Slab önbellekleri ve isteğe bağlı heap sayfası geri verme
 
-## M2 — Kullanıcı alanı, süreçler ve sistem çağrıları
+## M2 — Kullanıcı alanı, süreçler ve sistem çağrıları (çekirdek tarafı tamamlandı, 2026-12-26)
 
-- Ring 3'e ilk sıçrama: kullanıcı programı yükleme (ELF64), TSS `rsp0` kullanımı
-- `syscall`/`sysret` veya `int 0x80` tabanlı sistem çağrısı ABI'si (read, write, exit, fork, exec, wait, mmap, open...)
-- Görev yapısı, çekirdek yığını, bağlam değiştirme, yuvarlak-robin zamanlayıcı (öncelikli)
-- `fork`, `exec`, `waitpid`, sinyaller, dosya tanımlayıcı tablosu
-- PID 1 (`init`) ve basit kullanıcı kabuğu
+- [x] Ring 3'e ilk sıçrama: ELF64 yükleyici, görev başına PML4, TSS `rsp0`, `iretq` ile kullanıcı girişi
+- [x] `int 0x80` sistem çağrısı ABI'si: `exit`, `read`, `write`, `fork`, `exec`, `waitpid`, `getpid`, `getppid`, `yield`, `sleep`, `ticks`, `brk`, `mmap`, `munmap` (ileride `open`/VFS)
+- [x] Görev yapısı, 16 KiB çekirdek yığını, `swtch` bağlam değiştirme, PIT ile ring-3 öncelikli yuvarlak-robin zamanlayıcı
+- [x] `fork` (adres alanı istekli kopya), `exec` (gömülü program görüntüsü), `waitpid`, zombi toplama, hata izolasyonu
+- [x] PID 1 gömülü `init` (fork/exec/wait/brk/mmap/sleep/zamanlayıcı öncelik testleri) ve `child`; `init`/`run`/`ps` çekirdek komutları
+- [ ] Sinyaller, tam dosya tanımlayıcı tablosu, boru ve kullanıcı kabuğu (M3/M4 ile)
 
 ## M3 — VFS ve Zerofs
 

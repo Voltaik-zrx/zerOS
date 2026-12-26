@@ -73,6 +73,9 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 
+/* int 0x80 syscall gate */
+ISR_NOERR 128
+
 isr_common:
     pushq %rax
     pushq %rcx

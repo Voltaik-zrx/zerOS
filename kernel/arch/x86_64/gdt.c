@@ -46,6 +46,11 @@ static void tss_install(uint64_t base, uint32_t limit)
     gdt[6].base_high   = 0;
 }
 
+void gdt_set_kernel_stack(uint64_t rsp0)
+{
+    tss.rsp0 = rsp0;
+}
+
 void gdt_init(void)
 {
     memset(&tss, 0, sizeof(tss));

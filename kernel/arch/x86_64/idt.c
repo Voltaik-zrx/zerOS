@@ -4,6 +4,7 @@
 #include <zerox/kprintf.h>
 #include <zerox/string.h>
 #include <zerox/vmm.h>
+#include <zerox/proc.h>
 
 static struct idt_entry idt[256];
 static struct idt_ptr idtp;
@@ -11,6 +12,7 @@ static isr_handler_t irq_handlers[16];
 
 extern uint64_t isr_stub_table[];
 extern void idt_flush(struct idt_ptr *ptr);
+extern void isr128(void);
 
 static const char *exception_name(uint64_t vec)
 {
@@ -51,6 +53,8 @@ void idt_init(void)
         idt_set_gate((uint8_t)i, isr_stub_table[i], GDT_KERNEL_CODE, 0x8E,
                      i == 8 ? 1 : 0);
     }
+    /* int 0x80 syscall gate, reachable from ring 3. */
+    idt_set_gate(0x80, (uint64_t)(uintptr_t)isr128, GDT_KERNEL_CODE, 0xEE, 0);
 
     idtp.limit = sizeof(idt) - 1;
     idtp.base = (uint64_t)&idt;
@@ -66,7 +70,16 @@ void irq_register(uint8_t irq, isr_handler_t handler)
 
 void isr_handler(struct regs *r)
 {
+    if (r->int_no == 0x80) {
+        syscall_dispatch(r);
+        return;
+    }
+
     if (r->int_no < 32) {
+        if ((r->cs & 3) == 3) {
+            /* Ring-3 faults terminate only the offending process. */
+            proc_user_exception(r);
+        }
         kprintf("\n[FAULT] %s (vector %lu), error code 0x%016lx\n",
                 exception_name(r->int_no), r->int_no, r->err_code);
         if (r->int_no == 14) {
@@ -109,5 +122,6 @@ void isr_handler(struct regs *r)
             handler(r);
         }
         pic_eoi(irq);
+        sched_on_irq(r);
     }
 }

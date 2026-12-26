@@ -1,0 +1,92 @@
+# zbash — ZerOS'un Bash uyumlu betik kabuğu
+
+`zbash`, Zerox çekirdeğine gömülü, süreç gerektirmeyen bir Bash alt kümesi yorumlayıcısıdır. Şu anda çekirdek kabuğunun (`kernel/shell.c`) arkasındaki dil motorudur: etkileşimli satırlar ve `eval`/`source` ile çalışan betikler bu yorumlayıcıdan geçer. Tasarımı, ileride ring 3 kullanıcı alanına ve gerçek dosya sistemi/süreç altyapısına taşınabilecek şekilde ayrılmıştır (`kernel/zbash/`).
+
+## Desteklenen dil
+
+### Sözcükler ve tırnaklar
+
+- Tek tırnak `'...'`: hiçbir genişletme yapılmaz.
+- Çift tırnak `"..."`: `$degisken`, `${...}`, `$(...)`, `$((...))` genişletilir; `\"`, `\\`, `\$`, `` \` `` ve satır sonu `\` kaçışları işlenir.
+- Ters bölü `\x`: tek karakteri kaçırır; `\` + satır sonu satır devamıdır.
+- `#` yorumu yalnız sözcük başında başlar (`echo a#b` sözcüğün parçasıdır).
+- Tırnaksız genişletmelerde boşluk, sekme ve satır sonu üzerinden sözcük bölme yapılır; joker (`*`, `?`), dalga (`~`) ve süslü parantez genişletmesi yoktur.
+
+### Listeler, borular ve yönlendirme
+
+- `;` ve satır sonuyla komut dizisi; `&&` ve `||` kısa devreli listeler.
+- `!` olumsuzlama; `|` boru hattı (en fazla 32 aşama).
+- `{ ...; }` komut grubu (aynı kabuk durumu), `( ... )` alt kabuk (değişken/fonksiyon/konum değişiklikleri yalıtılır).
+- Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Dosyalar diskte değil, kabuk belleğinde **RAM dosyası**dır; oturum boyunca yaşar.
+- Boru aşamaları ve komut ikameleri çıktıyı konsol yakalama yığınıyla toplar; bu nedenle çekirdek komutlarının (`mem`, `uptime` vb.) `kprintf` çıktısı da boruya/redirections girebilir.
+
+### Değişkenler ve genişletmeler
+
+- Atama: `x=deger`, `x=$((1+2))`; birden çok atama `a=1 b=2`.
+- Komut öncesi geçici atama: `x=9 komut` yalnız o komut boyunca etkilidir.
+- `$x`, `${x}`, `${#x}`, `${x:-varsayilan}`, `${x-varsayilan}`, `${x:=ata}`, `${x=ata}`, `${x:+alternatif}`, `${x+alternatif}`, `${x:?mesaj}`, `${x?mesaj}`.
+- Özel parametreler: `$?`, `$#`, `$0`–`$9`, `${10}` gibi çok haneli konumlar, `$@`, `$*`. Tam `"$@"` her parametreyi ayrı alan olarak korur.
+- Aritmetik: `$(( ifade ))`; onluk/onaltılık (`0x..`) sayılar, değişkenler, `$x`/`$1` başvuruları, tekli `+ - ! ~`, `* / %`, `+ -`, `<< >>`, `< <= > >=`, `== !=`, `& ^ |`, `&& ||`, `?:` ve parantezler. Atama, `++/--`, virgül, `**` ve iç içe `$(( ))` yoktur.
+- Komut ikamesi: `$( komut )`, iç içe desteklenir; sondaki satır sonları kırpılır, alt kabukta çalışır. Sözdizimi hatası ikame çıktısına karışmaz (hata konsola yazılır, ikame boş döner, durum 2 olur).
+- Aritmetik veya komut ikamesi içeren atama komutlarının çıkış durumu, son ikamenin durumudur (`x=$(false); echo $?` → 1).
+
+### Bileşik komutlar ve fonksiyonlar
+
+- `if koşul; then ...; elif koşul; then ...; else ...; fi`
+- `for ad [in sözcükler...]; do ...; done` (`in` yoksa konum parametrelerini gezer)
+- `while koşul; do ...; done`, `until koşul; do ...; done`
+- Fonksiyonlar: `ad() { ...; }`, `ad() ( ... )`, `function ad { ...; }`, `function ad() { ...; }`. Gövde kaynak metin olarak saklanır ve çağrıda yeniden ayrıştırılır; `$1`.. ve `$#` çağrı argümanlarıdır. Özyineleme sınırı 64'tür.
+- Akış denetimi: `break [n]`, `continue [n]`, `return [n]`, `exit [n]`. `exit` çekirdeği kapatmaz; en üst düzeyde etkileşimli kabukta istemi geri döndürür. `return` fonksiyon veya `source` betiğinden çıkar.
+
+### Yerleşikler (builtins)
+
+- `:`, `true`, `false`
+- `echo [-n] [-e] [-E]` — `\n \t \r \a \b \e \f \v \\ \0NNN \xHH \c` kaçışları
+- `printf biçim [arg...]` — `%s %c %d %i %u %o %x %X %b %%`, `- + boşluk 0` bayrakları ve genişlik; biçim argümanlar bitince yinelenir. Hassasiyet/uzunluk belirteçleri dikkate alınmaz.
+- `test` / `[` — dize karşılaştırma `= == !=`, sayısal `-eq -ne -lt -le -gt -ge`, tekli `-z -n -e -f -r -d`, mantık `! -a -o` ve parantezler (parantezleri kabuk için tırnaklayın/kaçırın: `\( ... \)`).
+- `set` (argümansız değişken listesi, `set -- ...` konum parametreleri), `unset [-v] ad...`, `export ad=deger...` (yalnız kabuk içi değişken; süreç ortamı yok), `local ad[=deger]...`
+- `read [-r] [ad...]` — yalnız boru/yönlendirme girdisinden okur; son ad satırın kalanını alır; ad yoksa `REPLY`.
+- `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
+- Boru yardımcıları: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`.
+
+### Çekirdek komutları
+
+Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısına düşer: `help`, `info`, `mem`, `memtest`, `uptime`, `clear`, `version`, `reboot`, `halt`. Boru/redirections içinde çıktıları yakalanabilir; girdi okumazlar.
+
+### Etkileşimli kabuk
+
+- Birincil istem `zerox> `, devam istemi `> `.
+- Eksik tırnak, kapanmamış `if/for/while/{/(`, sonda kalan `|`, `&&`, `||`, yönlendirme hedefi veya `\` + satır sonu `ZBASH_INCOMPLETE` döndürür; kabuk sonraki satırı biriktirir.
+- Ctrl+C biriken girdiyi iptal eder ve yeni isteme döner.
+- Girdi tamponu 4096 bayttır; geçmiş, sekme tamamlama ve satır içi düzenleme (geri silme dışında) yoktur.
+
+## Desteklenmeyenler / sınırlar
+
+- Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
+- Gerçek dosya sistemi yok: `cd`, `pwd`, `ls`, `mkdir` yok; yönlendirme dosyaları geçici RAM dosyalarıdır. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
+- Globbing, `case`, `select`, C tarzı `for ((...))`, diziler, `[[ ]]`, aritmetik komut `((...))`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme `${x#...}`/`${x/...}`, dolaylı genişletme yok.
+- Ters tırnak `` `...` `` yok (yerine `$(...)`).
+- `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
+- Komut ikamesi ve boru aşamaları gerçek süreç değil, derin kopyalanmış kabuk durumuyla yalıtılır; büyük çıktılar bellekte tutulur.
+- `read` etkileşimli klavyeden okumaz; yalnız `< dosya` veya boru girdisini tüketir.
+- Çekirdek kabuğu tek görevlidir; komutlar çalışırken Ctrl+C kesmesi işlenmez.
+
+## Modül yapısı
+
+```
+kernel/include/zerox/zbash.h   genel API (create/destroy/eval/status/callback)
+kernel/zbash/zb_internal.h     arena, tampon, alan listesi, durum, AST, prototipler
+kernel/zbash/zb_util.c         arena, zb_buf, zb_fields, değişken/fonksiyon/RAM dosya,
+                               yerel kareler, konum parametreleri, konsol yakalama
+kernel/zbash/zb_parse.c        sözcüksel çözümleyici + özyinelemeli iniş ayrıştırıcı
+kernel/zbash/zb_expand.c       tırnak/genişletme, aritmetik, komut ikamesi, sözcük bölme
+kernel/zbash/zb_exec.c         AST yürütme, borular, alt kabuklar, fonksiyon çağrısı
+kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, ...)
+kernel/zbash/zb_utilcmds.c     boru yardımcıları (cat, wc, tr, grep, head)
+```
+
+Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş bitince tek seferde bırakılır. Kalıcı durum `struct zbash` içindedir: değişkenler, fonksiyonlar, RAM dosyaları, konum parametreleri ve akış durumu. İleride kullanıcı alanına taşınırken yalnızca konsol yakalama, RAM dosya ve çekirdek komut geri çağrısı katmanlarının sistem çağrılarıyla değiştirilmesi hedeflenir.
+
+## Test
+
+`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı ve sözdizimi hatası sonrası toparlanmayı doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır.

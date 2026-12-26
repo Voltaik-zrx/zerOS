@@ -11,6 +11,16 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - PMM (Multiboot mmap, bitmap, bitişik ayırma), 1 GiB kimlik sayfalama, kheap
 - Çekirdek kabuğu ve seri + klavye uçtan uca testleri (`make test`)
 
+## M0.5 — zbash betik dili (tamamlandı, 2026-12-26)
+
+- Çekirdeğe gömülü, süreç gerektirmeyen Bash uyumlu yorumlayıcı (`kernel/zbash/`)
+- Değişkenler, tırnak/genişletme, aritmetik `$(( ))`, komut ikamesi `$( )`, konum parametreleri
+- `if/elif/else`, `for`, `while`, `until`, fonksiyonlar, `local`, akış denetimi
+- `&&`/`||`/`!`, gruplar, alt kabuklar, ardışık yakalamalı borular, RAM dosyası yönlendirmeleri
+- Dil yerleşikleri + `cat`/`wc`/`tr`/`grep`/`head`; mevcut çekirdek komutları geri çağrıyla korunur
+- Çok satırlı devam istemi, Ctrl+C iptali, `scripts/test-bash.sh` ve `make test` kapsamı
+- Sonraki adım: M2/M3 ile süreç, dosya tanımlayıcı ve VFS geldiğinde bu dil çekirdeğini kullanıcı alanına taşımak (harici komutlar, gerçek dosyalar, iş kontrolü)
+
 ## M1 — Gerçek sanal bellek ve kesme altyapısı
 
 - Dinamik 4 KiB sayfa tabloları; `vmm_map`/`vmm_unmap`/`vmm_protect`

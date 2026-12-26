@@ -20,6 +20,12 @@ LDFLAGS := -m elf_x86_64 -T linker.ld -nostdlib -z max-page-size=0x1000
 C_SOURCES := \
 	kernel/zerox.c \
 	kernel/shell.c \
+	kernel/zbash/zb_util.c \
+	kernel/zbash/zb_parse.c \
+	kernel/zbash/zb_expand.c \
+	kernel/zbash/zb_exec.c \
+	kernel/zbash/zb_builtins.c \
+	kernel/zbash/zb_utilcmds.c \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	kernel/drivers/console.c \

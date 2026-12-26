@@ -1,0 +1,760 @@
+#include <zerox/zbash.h>
+#include "zb_internal.h"
+#include <zerox/kheap.h>
+#include <zerox/string.h>
+#include <zerox/console.h>
+#include <zerox/kprintf.h>
+
+/* ------------------------------------------------------------------ */
+/* small helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+char *zb_strdup(const char *s)
+{
+    return zb_strndup(s, strlen(s));
+}
+
+char *zb_strndup(const char *s, size_t n)
+{
+    char *p = (char *)kmalloc(n + 1);
+    if (p == NULL) {
+        return NULL;
+    }
+    if (n > 0) {
+        memcpy(p, s, n);
+    }
+    p[n] = '\0';
+    return p;
+}
+
+int zb_is_name_start(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+int zb_is_name_char(char c)
+{
+    return zb_is_name_start(c) || (c >= '0' && c <= '9');
+}
+
+int zb_is_ifs(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n';
+}
+
+int zb_is_blank(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+int zb_parse_int(const char *s, int64_t *out)
+{
+    int neg = 0;
+    uint64_t value = 0;
+    int digits = 0;
+
+    if (s == NULL) {
+        return 0;
+    }
+    if (*s == '+' || *s == '-') {
+        neg = (*s == '-');
+        s++;
+    }
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        while (*s != '\0') {
+            char c = *s++;
+            uint64_t d;
+            if (c >= '0' && c <= '9') {
+                d = (uint64_t)(c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                d = (uint64_t)(c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                d = (uint64_t)(c - 'A' + 10);
+            } else {
+                return 0;
+            }
+            value = value * 16u + d;
+            digits++;
+        }
+        if (digits == 0) {
+            return 0;
+        }
+    } else {
+        while (*s != '\0') {
+            char c = *s++;
+            if (c < '0' || c > '9') {
+                return 0;
+            }
+            value = value * 10u + (uint64_t)(c - '0');
+            digits++;
+        }
+        if (digits == 0) {
+            return 0;
+        }
+    }
+
+    *out = neg ? (int64_t)(0u - value) : (int64_t)value;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* arena                                                              */
+/* ------------------------------------------------------------------ */
+
+#define ZB_ARENA_DEFAULT 8192u
+
+static size_t arena_data_offset(void)
+{
+    return (sizeof(struct zb_arena_chunk) + 15u) & ~(size_t)15u;
+}
+
+void zb_arena_init(struct zb_arena *a)
+{
+    a->head = NULL;
+}
+
+void *zb_arena_alloc(struct zb_arena *a, size_t size)
+{
+    if (size == 0) {
+        size = 1;
+    }
+    size = (size + 15u) & ~(size_t)15u;
+
+    if (a->head != NULL && a->head->used + size <= a->head->size) {
+        void *p = (uint8_t *)a->head + arena_data_offset() + a->head->used;
+        a->head->used += size;
+        return p;
+    }
+
+    size_t cap = size > ZB_ARENA_DEFAULT ? size : ZB_ARENA_DEFAULT;
+    size_t total = arena_data_offset() + cap;
+    struct zb_arena_chunk *c = (struct zb_arena_chunk *)kmalloc(total);
+    if (c == NULL) {
+        return NULL;
+    }
+    c->next = a->head;
+    c->size = cap;
+    c->used = size;
+    a->head = c;
+    return (uint8_t *)c + arena_data_offset();
+}
+
+char *zb_arena_strndup(struct zb_arena *a, const char *s, size_t n)
+{
+    char *p = (char *)zb_arena_alloc(a, n + 1);
+    if (p == NULL) {
+        return NULL;
+    }
+    if (n > 0) {
+        memcpy(p, s, n);
+    }
+    p[n] = '\0';
+    return p;
+}
+
+char *zb_arena_strdup(struct zb_arena *a, const char *s)
+{
+    return zb_arena_strndup(a, s, strlen(s));
+}
+
+void zb_arena_free(struct zb_arena *a)
+{
+    struct zb_arena_chunk *c = a->head;
+    while (c != NULL) {
+        struct zb_arena_chunk *next = c->next;
+        kfree(c);
+        c = next;
+    }
+    a->head = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* growable buffer                                                    */
+/* ------------------------------------------------------------------ */
+
+void zb_buf_init(struct zb_buf *b)
+{
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->oom = 0;
+}
+
+void zb_buf_free(struct zb_buf *b)
+{
+    if (b->data != NULL) {
+        kfree(b->data);
+    }
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->oom = 0;
+}
+
+int zb_buf_reserve(struct zb_buf *b, size_t extra)
+{
+    if (b->oom) {
+        return -1;
+    }
+    if (b->data != NULL && b->len + extra + 1 <= b->cap) {
+        return 0;
+    }
+
+    size_t need = b->len + extra + 1;
+    size_t cap = b->cap > 0 ? b->cap : 32;
+    while (cap < need) {
+        cap *= 2;
+    }
+    char *nd = (char *)kmalloc(cap);
+    if (nd == NULL) {
+        b->oom = 1;
+        return -1;
+    }
+    if (b->data != NULL) {
+        if (b->len > 0) {
+            memcpy(nd, b->data, b->len);
+        }
+        kfree(b->data);
+    }
+    b->data = nd;
+    b->cap = cap;
+    return 0;
+}
+
+void zb_buf_putc(struct zb_buf *b, char c)
+{
+    if (zb_buf_reserve(b, 1) != 0) {
+        return;
+    }
+    b->data[b->len++] = c;
+    b->data[b->len] = '\0';
+}
+
+void zb_buf_putn(struct zb_buf *b, const char *s, size_t n)
+{
+    if (n == 0) {
+        return;
+    }
+    if (zb_buf_reserve(b, n) != 0) {
+        return;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+void zb_buf_puts(struct zb_buf *b, const char *s)
+{
+    if (s != NULL) {
+        zb_buf_putn(b, s, strlen(s));
+    }
+}
+
+void zb_buf_put_u64(struct zb_buf *b, uint64_t v, unsigned base, int upper)
+{
+    char tmp[32];
+    int n = 0;
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+
+    if (v == 0) {
+        zb_buf_putc(b, '0');
+        return;
+    }
+    while (v != 0) {
+        tmp[n++] = digits[v % base];
+        v /= base;
+    }
+    while (n > 0) {
+        zb_buf_putc(b, tmp[--n]);
+    }
+}
+
+void zb_buf_put_i64(struct zb_buf *b, int64_t v)
+{
+    uint64_t mag;
+    if (v < 0) {
+        zb_buf_putc(b, '-');
+        mag = (uint64_t)(-(v + 1)) + 1u;
+    } else {
+        mag = (uint64_t)v;
+    }
+    zb_buf_put_u64(b, mag, 10, 0);
+}
+
+const char *zb_buf_cstr(struct zb_buf *b)
+{
+    if (b->data == NULL) {
+        if (zb_buf_reserve(b, 0) != 0) {
+            return "";
+        }
+        b->data[0] = '\0';
+    }
+    return b->data;
+}
+
+char *zb_buf_take(struct zb_buf *b, size_t *len)
+{
+    if (b->data == NULL) {
+        if (zb_buf_reserve(b, 0) != 0) {
+            return NULL;
+        }
+        b->data[0] = '\0';
+    }
+    if (len != NULL) {
+        *len = b->len;
+    }
+    char *result = b->data;
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    b->oom = 0;
+    return result;
+}
+
+void zb_buf_clear(struct zb_buf *b)
+{
+    b->len = 0;
+    if (b->data != NULL) {
+        b->data[0] = '\0';
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* field lists                                                        */
+/* ------------------------------------------------------------------ */
+
+void zb_fields_init(struct zb_fields *f)
+{
+    f->v = NULL;
+    f->n = 0;
+    f->cap = 0;
+}
+
+void zb_fields_free(struct zb_fields *f)
+{
+    for (int i = 0; i < f->n; i++) {
+        kfree(f->v[i]);
+    }
+    if (f->v != NULL) {
+        kfree(f->v);
+    }
+    f->v = NULL;
+    f->n = 0;
+    f->cap = 0;
+}
+
+int zb_fields_push(struct zb_fields *f, char *s)
+{
+    if (s == NULL) {
+        return -1;
+    }
+    if (f->n == f->cap) {
+        int ncap = f->cap > 0 ? f->cap * 2 : 8;
+        char **nv = (char **)kmalloc((size_t)ncap * sizeof(char *));
+        if (nv == NULL) {
+            kfree(s);
+            return -1;
+        }
+        if (f->v != NULL) {
+            if (f->n > 0) {
+                memcpy(nv, f->v, (size_t)f->n * sizeof(char *));
+            }
+            kfree(f->v);
+        }
+        f->v = nv;
+        f->cap = ncap;
+    }
+    f->v[f->n++] = s;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* console capture                                                    */
+/* ------------------------------------------------------------------ */
+
+static void capture_sink(void *ud, char c)
+{
+    struct zb_buf *b = (struct zb_buf *)ud;
+    zb_buf_putc(b, c);
+}
+
+void zb_capture_begin(struct zb_capture *c)
+{
+    zb_buf_init(&c->buf);
+    console_push_sink(capture_sink, &c->buf);
+}
+
+char *zb_capture_end(struct zb_capture *c, size_t *len, int *oom)
+{
+    console_pop_sink();
+    if (oom != NULL) {
+        *oom = c->buf.oom;
+    }
+    return zb_buf_take(&c->buf, len);
+}
+
+/* ------------------------------------------------------------------ */
+/* variables                                                          */
+/* ------------------------------------------------------------------ */
+
+struct zb_var *zb_var_find(struct zbash *sh, const char *name)
+{
+    for (struct zb_var *v = sh->vars; v != NULL; v = v->next) {
+        if (strcmp(v->name, name) == 0) {
+            return v;
+        }
+    }
+    return NULL;
+}
+
+const char *zb_var_get(struct zbash *sh, const char *name)
+{
+    struct zb_var *v = zb_var_find(sh, name);
+    return v != NULL ? v->value : NULL;
+}
+
+int zb_var_setn(struct zbash *sh, const char *name, size_t nlen, const char *value)
+{
+    char tmp[128];
+    if (nlen == 0 || nlen >= sizeof(tmp)) {
+        return -1;
+    }
+    memcpy(tmp, name, nlen);
+    tmp[nlen] = '\0';
+    return zb_var_set(sh, tmp, value);
+}
+
+int zb_var_set(struct zbash *sh, const char *name, const char *value)
+{
+    if (!zb_is_name_start(name[0])) {
+        return -1;
+    }
+    for (const char *p = name + 1; *p != '\0'; p++) {
+        if (!zb_is_name_char(*p)) {
+            return -1;
+        }
+    }
+    char *copy = zb_strdup(value != NULL ? value : "");
+    if (copy == NULL) {
+        return -1;
+    }
+
+    struct zb_var *v = zb_var_find(sh, name);
+    if (v != NULL) {
+        kfree(v->value);
+        v->value = copy;
+        return 0;
+    }
+
+    v = (struct zb_var *)kmalloc(sizeof(*v));
+    if (v == NULL) {
+        kfree(copy);
+        return -1;
+    }
+    v->name = zb_strdup(name);
+    if (v->name == NULL) {
+        kfree(copy);
+        kfree(v);
+        return -1;
+    }
+    v->value = copy;
+    v->next = sh->vars;
+    sh->vars = v;
+    return 0;
+}
+
+int zb_var_unset(struct zbash *sh, const char *name)
+{
+    struct zb_var **pp = &sh->vars;
+    while (*pp != NULL) {
+        struct zb_var *v = *pp;
+        if (strcmp(v->name, name) == 0) {
+            *pp = v->next;
+            kfree(v->name);
+            kfree(v->value);
+            kfree(v);
+            return 1;
+        }
+        pp = &v->next;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* positional parameters                                              */
+/* ------------------------------------------------------------------ */
+
+void zb_pos_free(struct zb_pos *p)
+{
+    for (int i = 0; i < p->count; i++) {
+        kfree(p->items[i]);
+    }
+    if (p->items != NULL) {
+        kfree(p->items);
+    }
+    p->items = NULL;
+    p->count = 0;
+}
+
+int zb_pos_set(struct zbash *sh, int argc, char **argv)
+{
+    struct zb_pos np;
+    np.items = NULL;
+    np.count = 0;
+
+    if (argc > 0) {
+        np.items = (char **)kmalloc((size_t)argc * sizeof(char *));
+        if (np.items == NULL) {
+            return -1;
+        }
+        for (int i = 0; i < argc; i++) {
+            np.items[i] = zb_strdup(argv[i] != NULL ? argv[i] : "");
+            if (np.items[i] == NULL) {
+                for (int j = 0; j < i; j++) {
+                    kfree(np.items[j]);
+                }
+                kfree(np.items);
+                return -1;
+            }
+            np.count++;
+        }
+    }
+    zb_pos_free(&sh->pos);
+    sh->pos = np;
+    return 0;
+}
+
+void zb_pos_clear(struct zbash *sh)
+{
+    zb_pos_free(&sh->pos);
+}
+
+/* ------------------------------------------------------------------ */
+/* functions                                                          */
+/* ------------------------------------------------------------------ */
+
+struct zb_func *zb_func_find(struct zbash *sh, const char *name)
+{
+    for (struct zb_func *f = sh->funcs; f != NULL; f = f->next) {
+        if (strcmp(f->name, name) == 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+int zb_func_set(struct zbash *sh, const char *name, const char *body)
+{
+    char *copy = zb_strdup(body);
+    if (copy == NULL) {
+        return -1;
+    }
+    struct zb_func *f = zb_func_find(sh, name);
+    if (f != NULL) {
+        kfree(f->body);
+        f->body = copy;
+        return 0;
+    }
+    f = (struct zb_func *)kmalloc(sizeof(*f));
+    if (f == NULL) {
+        kfree(copy);
+        return -1;
+    }
+    f->name = zb_strdup(name);
+    if (f->name == NULL) {
+        kfree(copy);
+        kfree(f);
+        return -1;
+    }
+    f->body = copy;
+    f->next = sh->funcs;
+    sh->funcs = f;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* RAM files                                                          */
+/* ------------------------------------------------------------------ */
+
+struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name)
+{
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (strcmp(f->name, name) == 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+void zb_file_clear(struct zb_ramfile *f)
+{
+    f->len = 0;
+    if (f->data != NULL) {
+        f->data[0] = '\0';
+    }
+}
+
+struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate)
+{
+    struct zb_ramfile *f = zb_file_find(sh, name);
+    if (f != NULL) {
+        if (truncate) {
+            zb_file_clear(f);
+        }
+        return f;
+    }
+
+    f = (struct zb_ramfile *)kmalloc(sizeof(*f));
+    if (f == NULL) {
+        return NULL;
+    }
+    f->name = zb_strdup(name);
+    if (f->name == NULL) {
+        kfree(f);
+        return NULL;
+    }
+    f->data = NULL;
+    f->len = 0;
+    f->cap = 0;
+    f->next = sh->files;
+    sh->files = f;
+    return f;
+}
+
+int zb_file_putc(struct zb_ramfile *f, char c)
+{
+    if (f->len + 2 > f->cap) {
+        size_t ncap = f->cap > 0 ? f->cap * 2 : 64;
+        while (ncap < f->len + 2) {
+            ncap *= 2;
+        }
+        char *nd = (char *)kmalloc(ncap);
+        if (nd == NULL) {
+            return -1;
+        }
+        if (f->data != NULL) {
+            if (f->len > 0) {
+                memcpy(nd, f->data, f->len);
+            }
+            kfree(f->data);
+        }
+        f->data = nd;
+        f->cap = ncap;
+    }
+    f->data[f->len++] = c;
+    f->data[f->len] = '\0';
+    return 0;
+}
+
+int zb_file_append(struct zb_ramfile *f, const char *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (zb_file_putc(f, data[i]) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* local variable frames                                              */
+/* ------------------------------------------------------------------ */
+
+void zb_frame_restore(struct zbash *sh, struct zb_frame *frame)
+{
+    struct zb_local *l = frame->locals;
+    while (l != NULL) {
+        struct zb_local *next = l->next;
+        if (l->had_old) {
+            zb_var_set(sh, l->name, l->old_value);
+        } else {
+            zb_var_unset(sh, l->name);
+        }
+        kfree(l->name);
+        if (l->old_value != NULL) {
+            kfree(l->old_value);
+        }
+        kfree(l);
+        l = next;
+    }
+    frame->locals = NULL;
+}
+
+void zb_frame_push(struct zbash *sh)
+{
+    struct zb_frame *f = (struct zb_frame *)kmalloc(sizeof(*f));
+    if (f == NULL) {
+        return;
+    }
+    f->locals = NULL;
+    f->prev = sh->frame;
+    sh->frame = f;
+}
+
+void zb_frame_pop(struct zbash *sh)
+{
+    if (sh->frame == NULL) {
+        return;
+    }
+    struct zb_frame *f = sh->frame;
+    sh->frame = f->prev;
+    zb_frame_restore(sh, f);
+    kfree(f);
+}
+
+int zb_local_set(struct zbash *sh, const char *name, const char *value)
+{
+    if (sh->frame == NULL) {
+        return -1;
+    }
+
+    struct zb_local *l = sh->frame->locals;
+    while (l != NULL && strcmp(l->name, name) != 0) {
+        l = l->next;
+    }
+    if (l == NULL) {
+        l = (struct zb_local *)kmalloc(sizeof(*l));
+        if (l == NULL) {
+            return -1;
+        }
+        l->name = zb_strdup(name);
+        if (l->name == NULL) {
+            kfree(l);
+            return -1;
+        }
+        const char *old = zb_var_get(sh, name);
+        l->had_old = (old != NULL);
+        l->old_value = old != NULL ? zb_strdup(old) : NULL;
+        if (old != NULL && l->old_value == NULL) {
+            kfree(l->name);
+            kfree(l);
+            return -1;
+        }
+        l->next = sh->frame->locals;
+        sh->frame->locals = l;
+    }
+    return zb_var_set(sh, name, value);
+}
+
+/* ------------------------------------------------------------------ */
+/* flow helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+void zb_clear_flow(struct zbash *sh)
+{
+    sh->flow = ZB_FLOW_NONE;
+    sh->flow_level = 0;
+    sh->flow_status = 0;
+}
+
+const char *zb_flow_name(int flow)
+{
+    switch (flow) {
+    case ZB_FLOW_BREAK: return "break";
+    case ZB_FLOW_CONTINUE: return "continue";
+    case ZB_FLOW_RETURN: return "return";
+    case ZB_FLOW_EXIT: return "exit";
+    default: return "none";
+    }
+}

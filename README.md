@@ -2,7 +2,7 @@
 
 Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
 
-Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, bellek yöneticili ve etkileşimli çekirdek kabuklu çalışan bir çekirdek.
+Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, bellek yöneticili, etkileşimli çekirdek kabuğuna ve Bash uyumlu **zbash** betik diline sahip bir çekirdek.
 
 > **Hedef mimari:** x86_64 (64-bit). İlk deneme yanlışlıkla 32-bit planlanmıştı; kullanıcı düzeltmesiyle (2026-12-26) tüm çekirdek 64-bit olarak kuruldu.
 
@@ -17,8 +17,15 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
 - Çekirdek yığın (heap) ayırıcısı: `kmalloc`/`kzalloc`/`kfree`, bölme + birleştirme
 - İstisna dökümü ve `kpanic`
 - Çekirdek kabuğu: VGA klavye ve seri port üzerinden komutlar
+- **zbash**: çekirdeğe gömülü, süreç gerektirmeyen Bash uyumlu betik kabuğu
+  - değişkenler, tırnaklar, genişletmeler, `$((...))`, `$(...)`, konum parametreleri
+  - `if/elif/else/fi`, `for`, `while`, `until`, fonksiyonlar, `local`, `break/continue/return`
+  - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`)
+  - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read`, `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`
+  - boru yardımcıları: `cat`, `wc`, `tr`, `grep`, `head`
+- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `uptime`, `clear`, `version`, `reboot`, `halt`
 
-Kabuk komutları: `help`, `info`, `mem`, `memtest`, `uptime`, `echo`, `clear`, `version`, `reboot`, `halt`.
+Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md).
 
 ## Derleme ve çalıştırma
 
@@ -30,7 +37,7 @@ cd ~/Projects/zerOS
 make              # build/zeros.iso üretir
 make run          # QEMU penceresi + seri konsol (gerçek VGA metin ekranı)
 make run-headless # ekransız, seri konsol terminalde
-make test         # seri + PS/2 klavye uçtan uca duman testi
+make test         # seri + PS/2 klavye + zbash uçtan uca testleri
 make clean
 ```
 
@@ -49,11 +56,14 @@ boot/grub/grub.cfg          GRUB menü girdisi
 linker.ld                   1 MiB'e bağlanan ELF64 kernel
 Makefile                    derleme, ISO, QEMU ve test hedefleri
 docs/ARCHITECTURE.md        çekirdek mimarisi ve Linux benzerliği
+docs/BASH.md                zbash dil kapsamı, yerleşikler ve sınırlar
 docs/ROADMAP.md             sürüm yol haritası (kullanıcı alanı, VFS, ZWM)
 scripts/test.sh             uçtan uca duman testi
 scripts/test-keyboard.py    PS/2 klavye testi (QEMU sendkey)
+scripts/test-bash.sh        zbash dil testi (seri konsol)
 kernel/zerox.c              kernel_main ve önyükleme sırası
-kernel/shell.c              çekirdek kabuğu
+kernel/shell.c              etkileşimli kabuk (zbash + çekirdek komutları)
+kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, yerleşikler
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
 kernel/mm/                  PMM (bitmap) ve kheap (first-fit + coalesce)
@@ -69,5 +79,6 @@ kernel/include/zerox/       başlıklar
 - Dosya sistemi, disk sürücüsü, ağ ve terminal pencere yöneticisi henüz yok.
 - Seri giriş anketle (polling) okunur; klavye kesmeyle gelir.
 - Çekirdek yığını (heap) önyüklemede tek parça ayrılır, en fazla 16 MiB.
+- zbash komutları çekirdek içinde yürütülür; harici program, gerçek dosya sistemi, arka plan işi, here-doc ve glob yoktur. Yönlendirme dosyaları oturumluk RAM dosyalarıdır.
 
 Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).

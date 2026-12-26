@@ -60,10 +60,14 @@ check "ZerOS 0.1.0 / Zerox 0.1.0"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
 check "ZerOS serial shell works"
-check "unknown command: boguscmd"
+check "zbash: boguscmd: command not found"
+check "zbash (Bash-compatible scripting shell):"
 check "rebooting..."
 
 echo "--- keyboard (PS/2 via QEMU sendkey) ---"
 python3 scripts/test-keyboard.py
+
+echo "--- zbash language ---"
+./scripts/test-bash.sh
 
 echo "ALL CHECKS PASSED"

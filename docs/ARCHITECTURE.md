@@ -12,6 +12,7 @@ Zerox, Linux'un katmanlı yapısını örnek alan monolitik bir çekirdektir. Am
 | `fs/` | ileride VFS + Zerofs (salt okunur başlangıç) |
 | `drivers/` | `kernel/drivers/` — konsol; ileride ATA/klavye/seri sürücüleri |
 | `lib/` | `kernel/lib/` — `string`, `kprintf` |
+| kabuk / betik dili | `kernel/zbash/` — şimdilik çekirdek içi; ileride kullanıcı alanına taşınacak |
 | kullanıcı alanı (`init`, kabuk, WM) | ileride `userland/`; `zwm` terminal pencere yöneticisi |
 
 Monolitik çekirdek tercih edildi: düşük RAM'de modül yükleme ve dinamik bağlama maliyeti yok, hata ayıklama basit. Sürücüler derleme zamanında çekirdeğe bağlanır.
@@ -50,6 +51,20 @@ Sayfa tabloları `boot.S` içinde kurulur; `paging.c` yalnızca durumu doğrular
 ## Konsol ve kabuk
 
 `console_putc` aynı karakteri VGA'ya ve COM1'e yazar; `\n` seri tarafta `\r\n` olur. Kabuk hem klavye ring buffer'ını hem seri alıcıyı yoklar; başka iş yokken `hlt` ile 100 Hz zamanlayıcı kesmesini bekler. Bu, başsız (headless) testte seri hattan komut beslemeyi ve QEMU `sendkey` ile gerçek PS/2 klavye yolunu ayrı ayrı doğrulamayı mümkün kılar.
+
+Konsol ayrıca iç içe bir **yakalama yığını** (`console_push_sink`/`console_pop_sink`) sunar. Bir yakalayıcı etkinken `console_putc` VGA/seri CRLF dönüşümü yapmadan en üstteki yakalayıcıya yazar; bu sayede `zbash` boru ve komut ikameleri, mevcut çekirdek komutlarının `kprintf` çıktısını da toplayabilir.
+
+### zbash betik motoru
+
+Etkileşimli kabuk (`kernel/shell.c`) satırları 4 KiB biriktirir, `zbash_eval` çağırır ve eksik girdide `> ` devam istemine geçer. Dil çekirdeği (`kernel/zbash/`) proses gerektirmez:
+
+- **Ayrıştırma:** sözcüksel çözümleyici ham sözcükleri ve işleçleri üretir; özyinelemeli iniş ayrıştırıcı AST'yi çağrı başına arena'da kurar. Sözdizimi hataları `ZBASH_ERROR`, kapanmamış yapılar `ZBASH_INCOMPLETE` döndürür.
+- **Genişletme:** `zb_expand.c` tırnak kaldırma, değişken/özel parametre genişletmeleri, tırnaksız sözcük bölme, `$(( ))` öncelikli aritmetik değerlendirici ve `$( )` iç içe komut ikamesini yürütür.
+- **Yürütme:** `zb_exec.c` listeleri, kısa devreli `&&`/`||`, olumsuzlamayı, ardışık yakalamalı boru hattını, yönlendirmeleri, bileşik komutları, fonksiyon çağrılarını ve akış denetimini işler. Boru aşamaları ve `( )`/`$( )` çağıran kabuğun değişken, fonksiyon, konum parametresi ve akış durumunu klonlayarak alt kabuk benzeri yalıtım sağlar.
+- **Durum:** değişkenler, fonksiyonlar (gövde kaynağı çağrıda yeniden ayrıştırılır), fonksiyon başına yerel değişken kareleri, konum parametreleri ve RAM dosyaları `struct zbash` içinde tutulur. RAM dosyaları gerçek dosya sistemi gelene kadar `>`/`>>`/`<` hedefidir.
+- **Yerleşikler ve geri çağrı:** `zb_builtins.c` dil yerleşiklerini, `zb_utilcmds.c` minimal boru araçlarını sağlar; tanınmayan komutlar `zbash_command_cb` geri çağrısına düşer (çekirdek kabuğunda `help`, `info`, `mem`, `reboot` vb.).
+
+Dil kapsamı ve bilinçli sınırlar için [`BASH.md`](BASH.md) dosyasına bakın. İleride `zbash` kullanıcı alanına taşındığında konsol yakalama, RAM dosya ve geri çağrı katmanları dosya tanımlayıcıları, borular ve `exec` ile değiştirilecek; ayrıştırıcı/genişletme/yürütücü çekirdeği korunacaktır.
 
 ## Terminal pencere yöneticisi vizyonu
 

@@ -11,8 +11,9 @@
 #include <zerox/version.h>
 #include <zerox/keyboard.h>
 #include <zerox/serial.h>
+#include <zerox/zbash.h>
 
-#define LINE_MAX 128
+#define SCRIPT_MAX 4096
 
 extern uint8_t _kernel_start[];
 extern uint8_t _kernel_end[];
@@ -25,34 +26,11 @@ static void print_prompt(void)
     console_set_color(0x07);
 }
 
-static void trim_trailing(char *s)
+static void print_continuation(void)
 {
-    size_t n = strlen(s);
-    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t')) {
-        s[--n] = '\0';
-    }
-}
-
-static int split_command(char *line, char **cmd, char **args)
-{
-    while (*line == ' ' || *line == '\t') {
-        line++;
-    }
-    if (*line == '\0') {
-        return 0;
-    }
-    *cmd = line;
-    while (*line != '\0' && *line != ' ' && *line != '\t') {
-        line++;
-    }
-    if (*line != '\0') {
-        *line++ = '\0';
-        while (*line == ' ' || *line == '\t') {
-            line++;
-        }
-    }
-    *args = line;
-    return 1;
+    console_set_color(0x0B);
+    console_puts("> ");
+    console_set_color(0x07);
 }
 
 static void fill_pattern(uint8_t *p, size_t n, uint8_t value)
@@ -140,11 +118,22 @@ static void cmd_help(void)
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
     kprintf("  uptime          time since boot (PIT ticks)\n");
-    kprintf("  echo <text>     print text\n");
     kprintf("  clear           clear VGA text screen\n");
     kprintf("  version         kernel version and build stamp\n");
     kprintf("  reboot          reboot the machine\n");
     kprintf("  halt            stop the CPU\n");
+    kprintf("\n");
+    kprintf("zbash (Bash-compatible scripting shell):\n");
+    kprintf("  variables       x=42, $x, ${x:-default}, ${#x}\n");
+    kprintf("  expansions      $((1+2*3)), $(command), $?, $#, $@\n");
+    kprintf("  control flow    if/elif/else/fi, for, while, until\n");
+    kprintf("  functions       name() { ...; }, $1..$9, local, return\n");
+    kprintf("  lists/pipes     ; && || | !, groups { ...; }, subshells (...)\n");
+    kprintf("  redirection     > >> < ; RAM files are temporary shell storage\n");
+    kprintf("  builtins        echo printf test [ set unset export read shift\n");
+    kprintf("                  exit return break continue local eval source .\n");
+    kprintf("  pipe helpers    cat wc tr grep head\n");
+    kprintf("  example         for i in a b c; do echo $i; done | tr a-z A-Z\n");
 }
 
 static void cmd_info(void)
@@ -202,71 +191,103 @@ static void cmd_uptime(void)
             (uint64_t)t, (uint32_t)TIMER_HZ);
 }
 
-static void shell_exec(char *line)
+static int shell_command_cb(void *user, int argc, char **argv)
 {
-    char *cmd;
-    char *args;
-
-    trim_trailing(line);
-    if (!split_command(line, &cmd, &args)) {
-        return;
+    (void)user;
+    if (argc <= 0) {
+        return 0;
     }
+    const char *cmd = argv[0];
 
     if (strcmp(cmd, "help") == 0) {
         cmd_help();
-    } else if (strcmp(cmd, "info") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "info") == 0) {
         cmd_info();
-    } else if (strcmp(cmd, "mem") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "mem") == 0) {
         cmd_mem();
-    } else if (strcmp(cmd, "memtest") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "memtest") == 0) {
         cmd_memtest();
-    } else if (strcmp(cmd, "uptime") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "uptime") == 0) {
         cmd_uptime();
-    } else if (strcmp(cmd, "echo") == 0) {
-        kprintf("%s\n", args);
-    } else if (strcmp(cmd, "clear") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "clear") == 0) {
         console_clear();
-    } else if (strcmp(cmd, "version") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "version") == 0) {
         cmd_version();
-    } else if (strcmp(cmd, "reboot") == 0) {
+        return 0;
+    }
+    if (strcmp(cmd, "reboot") == 0) {
         kprintf("rebooting...\n");
         outb(0x64, 0xFE);
         for (;;) {
             cli();
             hlt();
         }
-    } else if (strcmp(cmd, "halt") == 0) {
+    }
+    if (strcmp(cmd, "halt") == 0) {
         kprintf("halting CPU; press Ctrl+C or close QEMU\n");
         cli();
         for (;;) {
             hlt();
         }
-    } else {
-        kprintf("unknown command: %s (try 'help')\n", cmd);
     }
+    return ZBASH_CMD_NOT_FOUND;
 }
+
+static struct zbash *g_shell;
+static char g_script[SCRIPT_MAX];
+static size_t g_script_len;
 
 static void shell_char(char c)
 {
-    static char line[LINE_MAX];
-    static size_t len;
+    if (c == 0x03) {
+        console_puts("^C\n");
+        g_script_len = 0;
+        print_prompt();
+        return;
+    }
 
     if (c == '\r' || c == '\n') {
         console_putc('\n');
-        line[len] = '\0';
-        if (len > 0) {
-            shell_exec(line);
+        if (g_script_len >= SCRIPT_MAX - 1) {
+            console_puts("zbash: line too long\n");
+            g_script_len = 0;
+                print_prompt();
+            return;
         }
-        len = 0;
+        g_script[g_script_len++] = '\n';
+        g_script[g_script_len] = '\0';
+
+        int incomplete = 0;
+        int rc = zbash_eval(g_shell, g_script, &incomplete);
+        if (rc == ZBASH_INCOMPLETE) {
+            print_continuation();
+            return;
+        }
+        g_script_len = 0;
+        g_script[0] = '\0';
         print_prompt();
     } else if (c == '\b' || c == 0x7F) {
-        if (len > 0) {
-            len--;
+        if (g_script_len > 0 && g_script[g_script_len - 1] != '\n') {
+            g_script_len--;
+            g_script[g_script_len] = '\0';
             console_puts("\b \b");
         }
     } else if (c >= 0x20 && c <= 0x7E) {
-        if (len < LINE_MAX - 1) {
-            line[len++] = c;
+        if (g_script_len < SCRIPT_MAX - 1) {
+            g_script[g_script_len++] = c;
+            g_script[g_script_len] = '\0';
             console_putc(c);
         }
     }
@@ -274,6 +295,17 @@ static void shell_char(char c)
 
 void shell_run(void)
 {
+    g_shell = zbash_create();
+    if (g_shell == NULL) {
+        kprintf("shell: failed to create zbash\n");
+        for (;;) {
+            cli();
+            hlt();
+        }
+    }
+    zbash_set_command_cb(g_shell, shell_command_cb, NULL);
+    g_script_len = 0;
+    g_script[0] = '\0';
     print_prompt();
 
     for (;;) {

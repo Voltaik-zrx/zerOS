@@ -13,9 +13,10 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
 - GDT (çekirdek/kullanıcı segmentleri + 64-bit TSS) ve IDT (32 istisna + 16 IRQ)
 - 8259 PIC yeniden eşleme, PIT 100 Hz zamanlayıcı, PS/2 klavye (IRQ1, ring buffer)
 - Fiziksel bellek yöneticisi (Multiboot bellek haritası, bitmap, bitişik sayfa ayırma)
-- 4 seviyeli sayfalama: ilk 1 GiB kimlik eşlemeli (2 MiB büyük sayfalar)
-- Çekirdek yığın (heap) ayırıcısı: `kmalloc`/`kzalloc`/`kfree`, bölme + birleştirme
-- İstisna dökümü ve `kpanic`
+- 4 seviyeli sayfalama: ilk 1 GiB 2 MiB büyük sayfalarla kimlik eşlemeli; dinamik VMM ile 4 KiB/2 MiB eşleme, `vmm_map`/`vmm_unmap`/`vmm_protect`, büyük sayfa bölme, TLB yenileme ve NX
+- Fiziksel bellek yöneticisi: 4 KiB sayfa, hizalı bitişik ayırma (`pmm_alloc_contiguous_aligned`)
+- Çekirdek yığın (heap) ayırıcısı: `kmalloc`/`kzalloc`/`kfree`, bölme + birleştirme; 64 KiB sanal pencerede başlar ve VMM ile 4 KiB sayfa eşleyerek büyür (64 MiB üst sınır)
+- İstisna dökümü ve `kpanic`: sayfa hatasında CR2/erişim nedeni/mevcut eşleme dökümü, `#DF` için ayrı IST yığını
 - Çekirdek kabuğu: VGA klavye ve seri port üzerinden komutlar
 - **zbash**: çekirdeğe gömülü, süreç gerektirmeyen Bash uyumlu betik kabuğu
   - değişkenler, tırnaklar, genişletmeler, `$((...))`, `$(...)`, konum parametreleri
@@ -23,7 +24,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`)
   - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read`, `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`
   - boru yardımcıları: `cat`, `wc`, `tr`, `grep`, `head`
-- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `uptime`, `clear`, `version`, `reboot`, `halt`
+- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `uptime`, `clear`, `version`, `reboot`, `halt`
 
 Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md).
 
@@ -37,7 +38,7 @@ cd ~/Projects/zerOS
 make              # build/zeros.iso üretir
 make run          # QEMU penceresi + seri konsol (gerçek VGA metin ekranı)
 make run-headless # ekransız, seri konsol terminalde
-make test         # seri + PS/2 klavye + zbash uçtan uca testleri
+make test         # seri + VMM/heap + PS/2 klavye + zbash uçtan uca testleri
 make clean
 ```
 
@@ -66,7 +67,7 @@ kernel/shell.c              etkileşimli kabuk (zbash + çekirdek komutları)
 kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, yerleşikler
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
-kernel/mm/                  PMM (bitmap) ve kheap (first-fit + coalesce)
+kernel/mm/                  PMM (bitmap), VMM (dinamik sayfa tabloları), kheap
 kernel/lib/                 string ve kprintf
 kernel/drivers/             birleşik konsol (VGA + seri)
 kernel/include/zerox/       başlıklar
@@ -74,11 +75,12 @@ kernel/include/zerox/       başlıklar
 
 ## Bilinen sınırlar (0.1.0)
 
-- Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; PMM 512 MiB'a kadar izler.
+- Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
+- Talep üzerine sayfalama (demand paging), copy-on-write ve kullanıcı adres alanları yok; `#PF` şu an tanılama sonrası `kpanic` eder.
 - Kullanıcı alanı (ring 3), sistem çağrıları, süreçler ve zamanlayıcı hazır değil; GDT/TSS altyapısı bunun için hazır.
 - Dosya sistemi, disk sürücüsü, ağ ve terminal pencere yöneticisi henüz yok.
 - Seri giriş anketle (polling) okunur; klavye kesmeyle gelir.
-- Çekirdek yığını (heap) önyüklemede tek parça ayrılır, en fazla 16 MiB.
+- Kheap 64 KiB sanal pencerede başlar ve talep geldikçe VMM ile büyür; hazırda bekleyen sayfa havuzu veya slab önbellek yoktur, büyüyen heap sayfaları geri verilmez.
 - zbash komutları çekirdek içinde yürütülür; harici program, gerçek dosya sistemi, arka plan işi, here-doc ve glob yoktur. Yönlendirme dosyaları oturumluk RAM dosyalarıdır.
 
 Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).

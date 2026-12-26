@@ -21,13 +21,16 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - Çok satırlı devam istemi, Ctrl+C iptali, `scripts/test-bash.sh` ve `make test` kapsamı
 - Sonraki adım: M2/M3 ile süreç, dosya tanımlayıcı ve VFS geldiğinde bu dil çekirdeğini kullanıcı alanına taşımak (harici komutlar, gerçek dosyalar, iş kontrolü)
 
-## M1 — Gerçek sanal bellek ve kesme altyapısı
+## M1 — Gerçek sanal bellek ve kesme altyapısı (devam ediyor)
 
-- Dinamik 4 KiB sayfa tabloları; `vmm_map`/`vmm_unmap`/`vmm_protect`
-- Çekirdeği yüksek yarıya taşıma (higher-half), fiziksel belleğe ayrı pencere
-- Sayfa hatası işleme, talebe bağlı (demand) sayfalama, copy-on-write temeli
-- Ayrılmış kesme yığınları (IST) ve double-fault koruması
-- Kheap'i sayfa tabanlı büyüyen bir ayırıcıya çevirme, slab önbellekleri
+- [x] Dinamik 4 KiB sayfa tabloları; `vmm_map`/`vmm_map_2m`/`vmm_unmap`/`vmm_protect`/`vmm_lookup`, aralık API'leri, büyük sayfa bölme, TLB yenileme
+- [x] EFER.NXE ve sayfa bazlı NX; `vmmtest` ile harita/koruma/TLB/bölme/geri kazanım doğrulaması (`make test`)
+- [x] `#DF` için IST1 yığını; sayfa hatasında CR2 + hata nedeni + mevcut eşleme dökümü
+- [ ] Çekirdeği yüksek yarıya taşıma (higher-half), fiziksel belleğe ayrı pencere
+- [ ] Talep üzerine (demand) sayfalama, copy-on-write temeli, kullanıcı adres alanı oluşturma/clone
+- [ ] Sayfa hatalarını çözme (şu an tanılama + `kpanic`)
+- [x] Kheap'i sayfa tabanlı büyüyen bir ayırıcıya çevirme (sanal pencere + VMM ile talep üzerine büyüme, `memtest` 512 KiB genişleme testi)
+- [ ] Slab önbellekleri ve isteğe bağlı heap sayfası geri verme
 
 ## M2 — Kullanıcı alanı, süreçler ve sistem çağrıları
 

@@ -39,9 +39,11 @@ boot_gdt_ptr:
 boot_pml4:
     .skip 4096
 .align 4096
+.global boot_pdpt
 boot_pdpt:
     .skip 4096
 .align 4096
+.global boot_pd
 boot_pd:
     .skip 4096
 

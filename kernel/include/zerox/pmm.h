@@ -19,6 +19,7 @@ void pmm_init(uint32_t magic, struct multiboot_info *mbi);
 uint64_t pmm_alloc_page(void);
 void pmm_free_page(uint64_t phys);
 uint64_t pmm_alloc_contiguous(uint32_t pages);
+uint64_t pmm_alloc_contiguous_aligned(uint32_t pages, uint32_t align_pages);
 void pmm_reserve_range(uint64_t start, uint64_t end);
 struct pmm_stats pmm_get_stats(void);
 

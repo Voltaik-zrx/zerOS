@@ -9,6 +9,7 @@
 #include <zerox/keyboard.h>
 #include <zerox/pmm.h>
 #include <zerox/paging.h>
+#include <zerox/vmm.h>
 #include <zerox/kheap.h>
 #include <zerox/shell.h>
 #include <zerox/version.h>
@@ -47,7 +48,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     }
 
     gdt_init();
-    kprintf("[cpu] GDT + 64-bit TSS loaded (kernel/user segments, ring-0 stack)\n");
+    kprintf("[cpu] GDT + 64-bit TSS loaded (kernel/user segments, ring-0 stack, #DF IST)\n");
 
     idt_init();
     kprintf("[cpu] IDT loaded (32 exception + 16 IRQ gates)\n");
@@ -61,6 +62,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
             ((uint64_t)ps.free_pages * PMM_PAGE_SIZE) >> 10);
 
     paging_init();
+    vmm_init();
     kheap_init();
 
     pic_init();

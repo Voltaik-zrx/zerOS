@@ -25,6 +25,8 @@ fi
     sleep 0.1
     printf 'memtest\n'
     sleep 0.1
+    printf 'vmmtest\n'
+    sleep 0.3
     printf 'echo ZerOS serial shell works\n'
     sleep 0.1
     printf 'uptime\n'
@@ -52,6 +54,8 @@ check "usable detected"
 check "pages tracked"
 check "65020 KiB"
 check "paging: 4-level x86_64"
+check "vmm: dynamic 4 KiB mappings ready"
+check "NX=on"
 check "heap: 0x"
 check "interrupts enabled"
 check "zerox> help"
@@ -59,6 +63,7 @@ check "Zerox kernel shell commands:"
 check "ZerOS 0.1.0 / Zerox 0.1.0"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
+check "vmmtest: PASS"
 check "ZerOS serial shell works"
 check "zbash: boguscmd: command not found"
 check "zbash (Bash-compatible scripting shell):"

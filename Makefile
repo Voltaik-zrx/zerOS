@@ -30,6 +30,7 @@ C_SOURCES := \
 	kernel/lib/kprintf.c \
 	kernel/drivers/console.c \
 	kernel/mm/pmm.c \
+	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \
 	kernel/arch/x86_64/gdt.c \
 	kernel/arch/x86_64/idt.c \

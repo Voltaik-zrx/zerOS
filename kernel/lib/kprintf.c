@@ -86,7 +86,7 @@ static void kvformat(const char *fmt, va_list ap)
         }
         case 'd':
         case 'i': {
-            int64_t sv = (length == 2) ? va_arg(ap, int64_t)
+            int64_t sv = (length >= 1) ? va_arg(ap, int64_t)
                                        : (int64_t)va_arg(ap, int32_t);
             if (sv < 0) {
                 console_putc('-');
@@ -97,14 +97,14 @@ static void kvformat(const char *fmt, va_list ap)
             break;
         }
         case 'u': {
-            uint64_t v = (length == 2) ? va_arg(ap, uint64_t)
+            uint64_t v = (length >= 1) ? va_arg(ap, uint64_t)
                                        : (uint64_t)va_arg(ap, uint32_t);
             print_uint(v, 10, 0, width, pad);
             break;
         }
         case 'x':
         case 'X': {
-            uint64_t v = (length == 2) ? va_arg(ap, uint64_t)
+            uint64_t v = (length >= 1) ? va_arg(ap, uint64_t)
                                        : (uint64_t)va_arg(ap, uint32_t);
             print_uint(v, 16, spec == 'X', width, pad);
             break;

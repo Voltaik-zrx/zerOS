@@ -186,6 +186,32 @@ uint64_t pmm_alloc_contiguous(uint32_t pages)
     return 0;
 }
 
+uint64_t pmm_alloc_contiguous_aligned(uint32_t pages, uint32_t align_pages)
+{
+    if (pages == 0 || align_pages == 0 || pages > PMM_MAX_PAGES ||
+        pages > free_pages) {
+        return 0;
+    }
+
+    for (uint64_t start = 0; start + pages <= PMM_MAX_PAGES;
+         start += align_pages) {
+        uint32_t i = 0;
+        for (; i < pages; i++) {
+            if (page_is_used((uint32_t)(start + i))) {
+                break;
+            }
+        }
+        if (i == pages) {
+            for (uint32_t j = 0; j < pages; j++) {
+                page_set_used((uint32_t)(start + j));
+            }
+            free_pages -= pages;
+            return start * PMM_PAGE_SIZE;
+        }
+    }
+    return 0;
+}
+
 struct pmm_stats pmm_get_stats(void)
 {
     struct pmm_stats s;

@@ -6,6 +6,8 @@
 #include <zerox/io.h>
 #include <zerox/timer.h>
 #include <zerox/pmm.h>
+#include <zerox/paging.h>
+#include <zerox/vmm.h>
 #include <zerox/kheap.h>
 #include <zerox/multiboot.h>
 #include <zerox/version.h>
@@ -101,7 +103,33 @@ static void cmd_memtest(void)
     }
 
     if (ok) {
-        kprintf("memtest: PASS (alloc, split, reuse, free, coalesce)\n");
+        /* Large allocation must grow the virtual heap through the VMM. */
+        struct kheap_stats mid = kheap_get_stats();
+        uint8_t *big = kmalloc(512 * 1024);
+        if (big == NULL) {
+            ok = 0;
+        } else {
+            fill_pattern(big, 512 * 1024, 0xD7);
+            if (!check_pattern(big, 512 * 1024, 0xD7)) {
+                ok = 0;
+            }
+            kfree(big);
+        }
+        if (ok) {
+            struct kheap_stats grown = kheap_get_stats();
+            if (grown.size < mid.size ||
+                grown.used_bytes != mid.used_bytes ||
+                grown.free_bytes < mid.free_bytes) {
+                ok = 0;
+            }
+        }
+        if (!ok) {
+            after = kheap_get_stats();
+        }
+    }
+
+    if (ok) {
+        kprintf("memtest: PASS (alloc, split, reuse, free, coalesce, grow)\n");
     } else {
         kprintf("memtest: FAIL (used %lu -> %lu, free %lu -> %lu, blocks %lu -> %lu)\n",
                 before.used_bytes, after.used_bytes,
@@ -117,6 +145,7 @@ static void cmd_help(void)
     kprintf("  info            kernel, boot and memory summary\n");
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
+    kprintf("  vmmtest         run dynamic page-table self-test\n");
     kprintf("  uptime          time since boot (PIT ticks)\n");
     kprintf("  clear           clear VGA text screen\n");
     kprintf("  version         kernel version and build stamp\n");
@@ -134,6 +163,253 @@ static void cmd_help(void)
     kprintf("                  exit return break continue local eval source .\n");
     kprintf("  pipe helpers    cat wc tr grep head\n");
     kprintf("  example         for i in a b c; do echo $i; done | tr a-z A-Z\n");
+}
+
+#define VMM_TEST_BASE 0xFFFFE00010000000ULL
+
+static void cmd_vmmtest(void)
+{
+    struct pmm_stats pmm_before = pmm_get_stats();
+    struct vmm_stats vmm_before = vmm_get_stats();
+    uint64_t pa = pmm_alloc_page();
+    uint64_t pb = pmm_alloc_page();
+    uint64_t run = pmm_alloc_contiguous(3);
+    uint64_t huge = 0;
+    uint64_t leaf = 0;
+    uint64_t got_phys = 0;
+    uint64_t got_flags = 0;
+    int ok = 1;
+    int stage = 0;
+    const uint64_t base = VMM_TEST_BASE;
+
+    if (pa == 0 || pb == 0 || run == 0) {
+        ok = 0;
+        stage = 1;
+    }
+
+    if (ok) {
+        fill_pattern((uint8_t *)(uintptr_t)pa, VMM_PAGE_SIZE, 0x20);
+        fill_pattern((uint8_t *)(uintptr_t)pb, VMM_PAGE_SIZE, 0x30);
+        for (uint32_t i = 0; i < 3; i++) {
+            fill_pattern((uint8_t *)(uintptr_t)(run + (uint64_t)i * VMM_PAGE_SIZE),
+                         VMM_PAGE_SIZE, (uint8_t)(0x40 + i));
+        }
+
+        stage = 2; /* invalid arguments must be rejected */
+        if (vmm_map(base + 1, pa, VMM_KERNEL_RW) != VMM_ERR_INVALID ||
+            vmm_map(base, pa + 1, VMM_KERNEL_RW) != VMM_ERR_INVALID ||
+            vmm_map(0x0000800000000000ULL, pa, VMM_KERNEL_RW) != VMM_ERR_INVALID ||
+            vmm_map(base, 0x0010000000000000ULL, VMM_KERNEL_RW) != VMM_ERR_INVALID ||
+            vmm_lookup(base, &got_phys, &got_flags) != VMM_ERR_UNMAPPED) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 3; /* map, conflict, lookup, hardware read/write */
+        if (vmm_map(base, pa, VMM_KERNEL_RW) != VMM_OK ||
+            vmm_map(base, pa, VMM_KERNEL_RW) != VMM_ERR_MAPPED ||
+            vmm_lookup(base, &got_phys, &got_flags) != VMM_OK ||
+            got_phys != pa || !(got_flags & VMM_PAGE_PRESENT) ||
+            !(got_flags & VMM_PAGE_WRITE) || (got_flags & VMM_PAGE_USER) ||
+            (got_flags & VMM_PAGE_HUGE) ||
+            !check_pattern((const uint8_t *)(uintptr_t)base,
+                           VMM_PAGE_SIZE, 0x20)) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 4; /* writes through the virtual alias reach physical memory */
+        fill_pattern((uint8_t *)(uintptr_t)base, VMM_PAGE_SIZE, 0x55);
+        if (!check_pattern((const uint8_t *)(uintptr_t)pa,
+                           VMM_PAGE_SIZE, 0x55)) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 5; /* protect updates PTE permissions */
+        if (vmm_protect(base, VMM_KERNEL_RO) != VMM_OK ||
+            vmm_lookup(base, &got_phys, &got_flags) != VMM_OK ||
+            got_phys != pa || !(got_flags & VMM_PAGE_PRESENT) ||
+            (got_flags & VMM_PAGE_WRITE)) {
+            ok = 0;
+        } else if (vmm_protect(base, VMM_KERNEL_RW | VMM_PAGE_NX) != VMM_OK ||
+                   vmm_lookup(base, &got_phys, &got_flags) != VMM_OK ||
+                   !(got_flags & VMM_PAGE_WRITE) ||
+                   (((got_flags & VMM_PAGE_NX) != 0) !=
+                    (paging_nx_enabled() != 0)) ||
+                   vmm_protect(base, VMM_KERNEL_RW) != VMM_OK) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 6; /* unmap must invalidate the TLB for immediate remap */
+        if (vmm_unmap(base) != VMM_OK ||
+            vmm_lookup(base, &got_phys, &got_flags) != VMM_ERR_UNMAPPED ||
+            vmm_unmap(base) != VMM_ERR_UNMAPPED ||
+            vmm_map(base, pb, VMM_KERNEL_RW) != VMM_OK ||
+            !check_pattern((const uint8_t *)(uintptr_t)base,
+                           VMM_PAGE_SIZE, 0x30) ||
+            vmm_unmap(base) != VMM_OK) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 7; /* range rollback when a later page is already mapped */
+        if (vmm_map(base + VMM_PAGE_SIZE, pb, VMM_KERNEL_RW) != VMM_OK ||
+            vmm_map_range(base, run, 3, VMM_KERNEL_RW) != VMM_ERR_MAPPED ||
+            vmm_lookup(base, &got_phys, &got_flags) != VMM_ERR_UNMAPPED ||
+            vmm_lookup(base + VMM_PAGE_SIZE, &got_phys, &got_flags) != VMM_OK ||
+            got_phys != pb ||
+            vmm_unmap(base + VMM_PAGE_SIZE) != VMM_OK) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        stage = 8; /* range map across three pages */
+        if (vmm_map_range(base, run, 3, VMM_KERNEL_RW) != VMM_OK) {
+            ok = 0;
+        }
+        for (uint32_t i = 0; ok && i < 3; i++) {
+            uint64_t v = base + (uint64_t)i * VMM_PAGE_SIZE;
+            uint64_t p = run + (uint64_t)i * VMM_PAGE_SIZE;
+            if (vmm_lookup(v, &got_phys, &got_flags) != VMM_OK ||
+                got_phys != p ||
+                !check_pattern((const uint8_t *)(uintptr_t)v,
+                               VMM_PAGE_SIZE, (uint8_t)(0x40 + i))) {
+                ok = 0;
+            }
+        }
+        if (ok) {
+            fill_pattern((uint8_t *)(uintptr_t)(base + VMM_PAGE_SIZE),
+                         VMM_PAGE_SIZE, 0x6B);
+            if (!check_pattern((const uint8_t *)(uintptr_t)(run + VMM_PAGE_SIZE),
+                               VMM_PAGE_SIZE, 0x6B) ||
+                vmm_unmap_range(base, 3) != VMM_OK) {
+                ok = 0;
+            }
+        }
+        for (uint32_t i = 0; i < 3; i++) {
+            if (vmm_lookup(base + (uint64_t)i * VMM_PAGE_SIZE,
+                           NULL, NULL) != VMM_ERR_UNMAPPED) {
+                ok = 0;
+            }
+        }
+    }
+
+    if (ok) {
+        /* Release test physical pages before checking for leaked pages. */
+        pmm_free_page(pa);
+        pmm_free_page(pb);
+        for (uint32_t i = 0; i < 3; i++) {
+            pmm_free_page(run + (uint64_t)i * VMM_PAGE_SIZE);
+        }
+        pa = 0;
+        pb = 0;
+        run = 0;
+
+        stage = 9; /* all table pages and physical pages must be reclaimed */
+        struct pmm_stats pmm_after = pmm_get_stats();
+        struct vmm_stats vmm_after = vmm_get_stats();
+        if (pmm_after.free_pages != pmm_before.free_pages ||
+            vmm_after.table_pages != vmm_before.table_pages ||
+            vmm_after.mapped_pages != vmm_before.mapped_pages ||
+            vmm_after.pml4_phys != vmm_before.pml4_phys) {
+            ok = 0;
+        }
+    }
+
+    if (ok) {
+        struct pmm_stats pmm_before2 = pmm_get_stats();
+        struct vmm_stats vmm_before2 = vmm_get_stats();
+
+        stage = 10; /* split a 2 MiB huge page and reclaim everything */
+        huge = pmm_alloc_contiguous_aligned(512, 512);
+        leaf = pmm_alloc_page();
+        if (huge == 0 || leaf == 0) {
+            ok = 0;
+        }
+
+        if (ok) {
+            fill_pattern((uint8_t *)(uintptr_t)(huge + 0x122000ULL),
+                         VMM_PAGE_SIZE, 0x71);
+            fill_pattern((uint8_t *)(uintptr_t)(huge + 0x123000ULL),
+                         VMM_PAGE_SIZE, 0x72);
+            fill_pattern((uint8_t *)(uintptr_t)leaf, VMM_PAGE_SIZE, 0x7A);
+            if (vmm_map_2m(base, huge, VMM_KERNEL_RW) != VMM_OK ||
+                vmm_map_2m(base, huge, VMM_KERNEL_RW) != VMM_ERR_MAPPED ||
+                vmm_lookup(base + 0x123000ULL, &got_phys, &got_flags) != VMM_OK ||
+                got_phys != huge + 0x123000ULL ||
+                !(got_flags & VMM_PAGE_HUGE) ||
+                !check_pattern((const uint8_t *)(uintptr_t)(base + 0x123000ULL),
+                               VMM_PAGE_SIZE, 0x72) ||
+                vmm_unmap(base + 0x123000ULL) != VMM_OK ||
+                vmm_lookup(base + 0x123000ULL, NULL, NULL) != VMM_ERR_UNMAPPED ||
+                vmm_lookup(base + 0x122000ULL, &got_phys, &got_flags) != VMM_OK ||
+                got_phys != huge + 0x122000ULL ||
+                (got_flags & VMM_PAGE_HUGE) ||
+                !check_pattern((const uint8_t *)(uintptr_t)(base + 0x122000ULL),
+                               VMM_PAGE_SIZE, 0x71) ||
+                vmm_map(base + 0x123000ULL, leaf, VMM_KERNEL_RW) != VMM_OK ||
+                !check_pattern((const uint8_t *)(uintptr_t)(base + 0x123000ULL),
+                               VMM_PAGE_SIZE, 0x7A) ||
+                vmm_unmap_range(base, 512) != VMM_OK) {
+                ok = 0;
+            }
+        }
+
+        if (ok) {
+            for (uint32_t i = 0; i < 512; i++) {
+                pmm_free_page(huge + (uint64_t)i * VMM_PAGE_SIZE);
+            }
+            huge = 0;
+            pmm_free_page(leaf);
+            leaf = 0;
+            struct pmm_stats pmm_after2 = pmm_get_stats();
+            struct vmm_stats vmm_after2 = vmm_get_stats();
+            if (pmm_after2.free_pages != pmm_before2.free_pages ||
+                vmm_after2.table_pages != vmm_before2.table_pages ||
+                vmm_after2.mapped_pages != vmm_before2.mapped_pages) {
+                ok = 0;
+            }
+        }
+    }
+
+    /* Best-effort cleanup after a failed stage. */
+    for (uint32_t i = 0; i < 512; i++) {
+        (void)vmm_unmap(base + (uint64_t)i * VMM_PAGE_SIZE);
+    }
+    if (pa != 0) {
+        pmm_free_page(pa);
+    }
+    if (pb != 0) {
+        pmm_free_page(pb);
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        if (run != 0) {
+            pmm_free_page(run + (uint64_t)i * VMM_PAGE_SIZE);
+        }
+    }
+    if (huge != 0) {
+        for (uint32_t i = 0; i < 512; i++) {
+            pmm_free_page(huge + (uint64_t)i * VMM_PAGE_SIZE);
+        }
+    }
+    if (leaf != 0) {
+        pmm_free_page(leaf);
+    }
+
+    if (ok) {
+        kprintf("vmmtest: PASS (4 KiB map/lookup/protect/unmap, TLB flush, "
+                "range rollback, 2 MiB split, table reclaim)\n");
+    } else {
+        kprintf("vmmtest: FAIL at stage %d\n", stage);
+    }
 }
 
 static void cmd_info(void)
@@ -155,6 +431,8 @@ static void cmd_info(void)
             ((uint64_t)ps.free_pages * PMM_PAGE_SIZE) >> 10);
     kprintf("  heap       : %lu KiB total, %lu KiB used, %lu KiB free\n",
             hs.size >> 10, hs.used_bytes >> 10, hs.free_bytes >> 10);
+    kprintf("  paging     : 4-level x86_64, dynamic 4 KiB VMM, NX=%s\n",
+            paging_nx_enabled() ? "on" : "off");
     kprintf("  timer      : %u Hz, %lu ticks, uptime %lu.%02lu s\n",
             (uint32_t)TIMER_HZ, (uint64_t)t, (uint64_t)(t / TIMER_HZ),
             (uint64_t)((t % TIMER_HZ) * 100u / TIMER_HZ));
@@ -164,6 +442,7 @@ static void cmd_mem(void)
 {
     struct pmm_stats ps = pmm_get_stats();
     struct kheap_stats hs = kheap_get_stats();
+    struct vmm_stats vs = vmm_get_stats();
 
     kprintf("PMM : %lu pages total, %lu free, %lu used; %lu KiB usable, %lu KiB tracked\n",
             (uint64_t)ps.total_pages, (uint64_t)ps.free_pages,
@@ -173,6 +452,9 @@ static void cmd_mem(void)
             hs.used_bytes, hs.free_bytes);
     kprintf("      %lu blocks total, %lu free\n",
             (uint64_t)hs.total_blocks, (uint64_t)hs.free_blocks);
+    kprintf("vmm : pml4=0x%016lx, %lu 4 KiB mappings, %lu table pages (%lu KiB)\n",
+            vs.pml4_phys, vs.mapped_pages, vs.table_pages,
+            vs.table_pages * (VMM_PAGE_SIZE >> 10));
 }
 
 static void cmd_version(void)
@@ -213,6 +495,10 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "memtest") == 0) {
         cmd_memtest();
+        return 0;
+    }
+    if (strcmp(cmd, "vmmtest") == 0) {
+        cmd_vmmtest();
         return 0;
     }
     if (strcmp(cmd, "uptime") == 0) {

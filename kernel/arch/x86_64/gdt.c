@@ -17,6 +17,8 @@ static struct tss_entry tss;
 
 /* Ring-0 stack used when a ring-3 task traps into the kernel. */
 static uint8_t tss_stack[16384] __attribute__((aligned(16)));
+/* IST1 stack for #DF so a corrupted kernel stack can still report a fault. */
+static uint8_t df_stack[8192] __attribute__((aligned(16)));
 
 extern void gdt_flush(struct gdt_ptr *ptr);
 extern void tss_flush(void);
@@ -48,6 +50,7 @@ void gdt_init(void)
 {
     memset(&tss, 0, sizeof(tss));
     tss.rsp0 = (uint64_t)(tss_stack + sizeof(tss_stack));
+    tss.ist[0] = (uint64_t)(df_stack + sizeof(df_stack));
     tss.iomap_base = sizeof(tss);
 
     gdt_set_gate(0, 0, 0, 0, 0);

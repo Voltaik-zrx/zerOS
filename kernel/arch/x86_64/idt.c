@@ -3,6 +3,7 @@
 #include <zerox/pic.h>
 #include <zerox/kprintf.h>
 #include <zerox/string.h>
+#include <zerox/vmm.h>
 
 static struct idt_entry idt[256];
 static struct idt_ptr idtp;
@@ -29,11 +30,11 @@ static const char *exception_name(uint64_t vec)
 }
 
 static void idt_set_gate(uint8_t vector, uint64_t base, uint16_t selector,
-                         uint8_t flags)
+                         uint8_t flags, uint8_t ist)
 {
     idt[vector].offset_low  = (uint16_t)(base & 0xFFFF);
     idt[vector].selector    = selector;
-    idt[vector].ist         = 0;
+    idt[vector].ist         = ist & 0x7;
     idt[vector].flags       = flags;
     idt[vector].offset_mid  = (uint16_t)((base >> 16) & 0xFFFF);
     idt[vector].offset_high = (uint32_t)((base >> 32) & 0xFFFFFFFF);
@@ -46,7 +47,9 @@ void idt_init(void)
     memset(irq_handlers, 0, sizeof(irq_handlers));
 
     for (uint32_t i = 0; i < 48; i++) {
-        idt_set_gate((uint8_t)i, isr_stub_table[i], GDT_KERNEL_CODE, 0x8E);
+        /* Vector 8 (#DF) runs on IST1. */
+        idt_set_gate((uint8_t)i, isr_stub_table[i], GDT_KERNEL_CODE, 0x8E,
+                     i == 8 ? 1 : 0);
     }
 
     idtp.limit = sizeof(idt) - 1;
@@ -70,6 +73,24 @@ void isr_handler(struct regs *r)
             uint64_t cr2;
             __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
             kprintf("  cr2 (faulting address) = 0x%016lx\n", cr2);
+            kprintf("  page fault: %s, %s access, %s mode%s%s\n",
+                    (r->err_code & 1) ? "protection violation" : "not-present page",
+                    (r->err_code & 2) ? "write" : "read",
+                    (r->err_code & 4) ? "user" : "kernel",
+                    (r->err_code & 8) ? ", reserved bit" : "",
+                    (r->err_code & 16) ? ", instruction fetch" : "");
+            uint64_t phys = 0;
+            uint64_t flags = 0;
+            int rc = vmm_lookup(cr2, &phys, &flags);
+            if (rc == VMM_OK) {
+                kprintf("  mapping: phys=0x%016lx flags=0x%016lx%s\n",
+                        phys, flags,
+                        (flags & VMM_PAGE_HUGE) ? " (huge page)" : "");
+            } else if (rc == VMM_ERR_UNMAPPED) {
+                kprintf("  mapping: not present in active page tables\n");
+            } else {
+                kprintf("  mapping: non-canonical virtual address\n");
+            }
         }
         kprintf("  rip=0x%016lx cs=0x%04lx rflags=0x%016lx\n",
                 r->rip, r->cs, r->rflags);

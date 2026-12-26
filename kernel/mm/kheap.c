@@ -1,9 +1,20 @@
 #include <zerox/kheap.h>
 #include <zerox/pmm.h>
+#include <zerox/vmm.h>
 #include <zerox/kprintf.h>
 #include <zerox/string.h>
 
 #define HEAP_MAGIC 0x5A45524F48454150ULL /* "ZEROHEAP" */
+
+/* The heap lives in a dedicated high-half virtual window and grows by
+ * mapping fresh 4 KiB pages from the PMM. A kernel heap pointer is no longer
+ * a physical address, but the window is mapped contiguously so the existing
+ * block allocator can keep using simple virtual pointer arithmetic. */
+#define HEAP_VIRT_BASE  0xFFFFB00000000000ULL
+#define HEAP_INITIAL_PAGES 16u               /* 64 KiB at boot */
+#define HEAP_GROW_BYTES (32ULL * 1024ULL)    /* grow in 32 KiB steps */
+#define HEAP_MAX_SIZE   (64ULL * 1024ULL * 1024ULL)
+#define HEAP_PAGE_FLAGS (VMM_KERNEL_RW | VMM_PAGE_NX)
 
 struct block {
     uint64_t size;   /* payload bytes, excluding this header */
@@ -16,34 +27,54 @@ static struct block *head;
 static uint64_t heap_start;
 static uint64_t heap_size;
 
-void kheap_init(void)
+static void unmap_heap_range(uint64_t virt, uint32_t pages)
 {
-    struct pmm_stats ps = pmm_get_stats();
-
-    uint32_t want = ps.free_pages / 4;
-    if (want > 4096) {
-        want = 4096; /* cap the boot heap at 16 MiB */
+    for (uint32_t i = 0; i < pages; i++) {
+        uint64_t v = virt + (uint64_t)i * VMM_PAGE_SIZE;
+        uint64_t phys = 0;
+        if (vmm_lookup(v, &phys, NULL) == VMM_OK) {
+            (void)vmm_unmap(v);
+            if (phys != 0) {
+                pmm_free_page(phys);
+            }
+        }
     }
-    if (want < 64) {
-        want = ps.free_pages < 64 ? ps.free_pages : 64;
-    }
+}
 
-    uint64_t base = 0;
-    uint32_t got = 0;
-    while (want >= 16) {
-        base = pmm_alloc_contiguous(want);
-        if (base != 0) {
-            got = want;
+static int map_heap_range(uint64_t virt, uint32_t pages)
+{
+    uint32_t mapped = 0;
+    for (; mapped < pages; mapped++) {
+        uint64_t phys = pmm_alloc_page();
+        if (phys == 0) {
             break;
         }
-        want /= 2;
+        memset((void *)(uintptr_t)phys, 0, VMM_PAGE_SIZE);
+        if (vmm_map(virt + (uint64_t)mapped * VMM_PAGE_SIZE, phys,
+                    HEAP_PAGE_FLAGS) != VMM_OK) {
+            pmm_free_page(phys);
+            break;
+        }
     }
-    if (got == 0) {
-        kpanic("kheap: unable to allocate contiguous pages");
+    if (mapped != pages) {
+        unmap_heap_range(virt, mapped);
+        return -1;
+    }
+    return 0;
+}
+
+void kheap_init(void)
+{
+    uint64_t initial = (uint64_t)HEAP_INITIAL_PAGES * VMM_PAGE_SIZE;
+    if (initial > HEAP_MAX_SIZE) {
+        kpanic("kheap: initial size exceeds maximum");
+    }
+    if (map_heap_range(HEAP_VIRT_BASE, HEAP_INITIAL_PAGES) != 0) {
+        kpanic("kheap: unable to map initial heap pages");
     }
 
-    heap_start = base;
-    heap_size = (uint64_t)got * PMM_PAGE_SIZE;
+    heap_start = HEAP_VIRT_BASE;
+    heap_size = initial;
 
     head = (struct block *)(uintptr_t)heap_start;
     head->size = heap_size - sizeof(struct block);
@@ -51,8 +82,60 @@ void kheap_init(void)
     head->next = NULL;
     head->magic = HEAP_MAGIC;
 
-    kprintf("[mem] heap: 0x%016lx..0x%016lx (%lu KiB, %u pages)\n",
-            heap_start, heap_start + heap_size, heap_size >> 10, got);
+    kprintf("[mem] heap: 0x%016lx..0x%016lx (initial %lu KiB, growable to %lu MiB)\n",
+            heap_start, heap_start + heap_size, heap_size >> 10,
+            (uint64_t)(HEAP_MAX_SIZE >> 20));
+}
+
+static int kheap_grow(size_t need)
+{
+    if (heap_size >= HEAP_MAX_SIZE) {
+        return 0;
+    }
+
+    uint64_t wanted = (uint64_t)need + sizeof(struct block);
+    if (wanted < HEAP_GROW_BYTES) {
+        wanted = HEAP_GROW_BYTES;
+    }
+    uint64_t available = HEAP_MAX_SIZE - heap_size;
+    if (wanted > available) {
+        wanted = available;
+    }
+    uint64_t added = ALIGN_DOWN(wanted, VMM_PAGE_SIZE);
+    if (added != wanted) {
+        added = ALIGN_UP(wanted, VMM_PAGE_SIZE);
+        if (added > available) {
+            added = ALIGN_DOWN(available, VMM_PAGE_SIZE);
+        }
+    }
+    if (added == 0 || added - sizeof(struct block) < need) {
+        return 0;
+    }
+
+    uint64_t old_size = heap_size;
+    uint64_t old_end = heap_start + old_size;
+    uint32_t pages = (uint32_t)(added / VMM_PAGE_SIZE);
+    if (map_heap_range(old_end, pages) != 0) {
+        return 0;
+    }
+
+    struct block *last = head;
+    while (last->next != NULL) {
+        last = last->next;
+    }
+    uint8_t *last_end = (uint8_t *)last + sizeof(struct block) + last->size;
+    if (last->free && last_end == (uint8_t *)(uintptr_t)old_end) {
+        last->size += added;
+    } else {
+        struct block *nb = (struct block *)(uintptr_t)old_end;
+        nb->size = added - sizeof(struct block);
+        nb->free = 1;
+        nb->next = NULL;
+        nb->magic = HEAP_MAGIC;
+        last->next = nb;
+    }
+    heap_size += added;
+    return 1;
 }
 
 void *kmalloc(size_t size)
@@ -60,28 +143,36 @@ void *kmalloc(size_t size)
     if (size == 0) {
         size = 1;
     }
+    if (size > HEAP_MAX_SIZE) {
+        return NULL;
+    }
     uint64_t need = ALIGN_UP((uint64_t)size, 16);
-    if (head == NULL || need + sizeof(struct block) > heap_size) {
+    if (need + sizeof(struct block) > HEAP_MAX_SIZE) {
         return NULL;
     }
 
-    for (struct block *b = head; b != NULL; b = b->next) {
-        if (!b->free || b->size < need) {
-            continue;
+    for (;;) {
+        for (struct block *b = head; b != NULL; b = b->next) {
+            if (!b->free || b->magic != HEAP_MAGIC || b->size < need) {
+                continue;
+            }
+            if (b->size >= need + sizeof(struct block) + 16) {
+                struct block *nb =
+                    (struct block *)((uint8_t *)b + sizeof(struct block) + need);
+                nb->size = b->size - need - sizeof(struct block);
+                nb->free = 1;
+                nb->next = b->next;
+                nb->magic = HEAP_MAGIC;
+                b->size = need;
+                b->next = nb;
+            }
+            b->free = 0;
+            return (uint8_t *)b + sizeof(struct block);
         }
-        if (b->size >= need + sizeof(struct block) + 16) {
-            struct block *nb = (struct block *)((uint8_t *)b + sizeof(struct block) + need);
-            nb->size = b->size - need - sizeof(struct block);
-            nb->free = 1;
-            nb->next = b->next;
-            nb->magic = HEAP_MAGIC;
-            b->size = need;
-            b->next = nb;
+        if (!kheap_grow((size_t)need)) {
+            return NULL;
         }
-        b->free = 0;
-        return (uint8_t *)b + sizeof(struct block);
     }
-    return NULL;
 }
 
 void *kzalloc(size_t size)
@@ -100,7 +191,8 @@ void kfree(void *ptr)
     }
 
     uint64_t addr = (uint64_t)(uintptr_t)ptr;
-    if (addr < heap_start + sizeof(struct block) || addr >= heap_start + heap_size) {
+    if (addr < heap_start + sizeof(struct block) ||
+        addr >= heap_start + heap_size) {
         kprintf("[heap] invalid kfree(%p)\n", ptr);
         return;
     }

@@ -143,6 +143,19 @@ static int64_t console_write_user(uint64_t buf, size_t len)
     return (int64_t)done;
 }
 
+static int route_terminal_control(int c)
+{
+    if (c == 0x03) {
+        proc_terminal_signal(ZSIGINT);
+        return 1;
+    }
+    if (c == 0x1a) {
+        proc_terminal_signal(ZSIGTSTP);
+        return 1;
+    }
+    return 0;
+}
+
 static int64_t console_read_user(uint64_t buf, size_t len)
 {
     if (len == 0) {
@@ -159,8 +172,7 @@ static int64_t console_read_user(uint64_t buf, size_t len)
         if (c < 0) {
             c = serial_getchar();
         }
-        if (c == 0x03) {
-            proc_terminal_signal(ZSIGINT);
+        if (route_terminal_control(c)) {
             continue;
         }
         if (c >= 0) {
@@ -173,8 +185,7 @@ static int64_t console_read_user(uint64_t buf, size_t len)
                 if (more < 0) {
                     break;
                 }
-                if (more == 0x03) {
-                    proc_terminal_signal(ZSIGINT);
+                if (route_terminal_control(more)) {
                     continue;
                 }
                 tmp[got++] = (char)more;

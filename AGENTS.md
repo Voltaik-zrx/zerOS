@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Caught handlers, kernel-owned `sigreturn` context, pending delivery, wait interruption, process-group signals, terminal ownership, and foreground `sh` command/pipeline handoff are in place. SIGSTOP/SIGTSTP/SIGCONT and `waitpid` stop reporting now have ring-3 coverage. Next add Ctrl+Z terminal routing and shell job table with `jobs`/`fg`/`bg`; keep unrelated `zbash` migration out. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, process-group signals, terminal ownership, Ctrl+Z, and `/bin/sh` `jobs`/`fg`/`bg`/`&` job control are in place with QEMU coverage. Next harden background terminal reads and job notifications; keep unrelated `zbash` migration out. Commit each passing slice.

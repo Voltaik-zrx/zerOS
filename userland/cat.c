@@ -6,6 +6,9 @@ int main(int argc, char **argv)
         char buf[512];
         for (;;) {
             long n = read(0, buf, sizeof(buf));
+            if (n == -ZE_INTR) {
+                continue;
+            }
             if (n < 0) {
                 puts("cat: stdin read error ");
                 put_int(n);
@@ -41,6 +44,9 @@ int main(int argc, char **argv)
         char buf[512];
         for (;;) {
             long n = read(fd, buf, sizeof(buf));
+            if (n == -ZE_INTR) {
+                continue;
+            }
             if (n < 0) {
                 puts("cat: ");
                 puts(argv[i]);

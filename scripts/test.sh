@@ -84,6 +84,36 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     sleep 0.4
     printf 'echo after-ctrl-c\n'
     sleep 0.3
+    printf 'cat\n'
+    sleep 0.4
+    printf '\032'
+    sleep 0.4
+    printf 'jobs\n'
+    sleep 0.3
+    printf 'bg\n'
+    sleep 0.3
+    printf 'jobs\n'
+    sleep 0.3
+    printf 'fg\n'
+    sleep 0.4
+    printf '\003'
+    sleep 0.4
+    printf 'echo after-job-control\n'
+    sleep 0.3
+    printf 'cat | cat\n'
+    sleep 0.4
+    printf '\032'
+    sleep 0.4
+    printf 'jobs\n'
+    sleep 0.3
+    printf 'fg\n'
+    sleep 0.4
+    printf '\003'
+    sleep 0.4
+    printf 'echo after-pipeline-job-control\n'
+    sleep 0.3
+    printf 'echo background-ok &\n'
+    sleep 0.3
     printf 'exit\n'
     sleep 0.4
     printf 'ps\n'
@@ -162,6 +192,7 @@ check "init: address space isolation ok"
 check "init: kernel page protection ok"
 check "init: process group/session setup ok"
 check "init: process-group signal/terminal owner ok"
+check "init: stop/continue waitpid semantics ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
 check "init: ALL TESTS PASSED"
@@ -195,7 +226,13 @@ check "sh: builtins: cd [DIR], pwd, echo ARGS..., help, exit"
 check "after-line-ctrl-c"
 check "sh: cat exited with status 130"
 check "after-ctrl-c"
-check "zsh> exit"
+check "Stopped cat"
+check "Running cat"
+check "after-job-control"
+check "cat | cat"
+check "after-pipeline-job-control"
+check "Running echo background-ok"
+check "background-ok"
 check "sh: bye"
 check "pid=0 ppid=0 state=cur name=kshell *"
 if grep -q "state=zmb" "$OUT"; then

@@ -2,13 +2,282 @@
 
 #define LINE_MAX 128
 #define ARGS_MAX 8
+#define JOB_MAX 8
+#define JOB_PIDS 2
+
+struct shell_job {
+    int used;
+    int id;
+    int pgid;
+    int pids[JOB_PIDS];
+    int active[JOB_PIDS];
+    int child_stopped[JOB_PIDS];
+    int stopped;
+    char command[LINE_MAX];
+    char names[JOB_PIDS][32];
+};
 
 static volatile int shell_interrupted;
+static struct shell_job jobs[JOB_MAX];
+static int next_job_id = 1;
+static int shell_pgid;
+static void report_status(const char *cmd, int status);
+
+static int active_children(const struct shell_job *job)
+{
+    int count = 0;
+    for (int i = 0; i < JOB_PIDS; i++) {
+        count += job->active[i] != 0;
+    }
+    return count;
+}
+
+static struct shell_job *add_job(int pgid, int first_pid, int second_pid,
+                                 const char *command,
+                                 const char *first_name,
+                                 const char *second_name)
+{
+    for (int i = 0; i < JOB_MAX; i++) {
+        if (jobs[i].used) {
+            continue;
+        }
+        struct shell_job *job = &jobs[i];
+        memset(job, 0, sizeof(*job));
+        job->used = 1;
+        job->id = next_job_id++;
+        if (next_job_id > 999) {
+            next_job_id = 1;
+        }
+        job->pgid = pgid;
+        job->pids[0] = first_pid;
+        job->active[0] = 1;
+        if (second_pid > 0) {
+            job->pids[1] = second_pid;
+            job->active[1] = 1;
+        }
+        unsigned long len = strlen(command);
+        if (len >= sizeof(job->command)) {
+            len = sizeof(job->command) - 1;
+        }
+        memcpy(job->command, command, len);
+        job->command[len] = '\0';
+        len = strlen(first_name);
+        if (len >= sizeof(job->names[0])) {
+            len = sizeof(job->names[0]) - 1;
+        }
+        memcpy(job->names[0], first_name, len);
+        job->names[0][len] = '\0';
+        if (second_name != 0) {
+            len = strlen(second_name);
+            if (len >= sizeof(job->names[1])) {
+                len = sizeof(job->names[1]) - 1;
+            }
+            memcpy(job->names[1], second_name, len);
+            job->names[1][len] = '\0';
+        }
+        return job;
+    }
+    return 0;
+}
+
+static void refresh_job(struct shell_job *job)
+{
+    if (!job->used) {
+        return;
+    }
+    for (int i = 0; i < JOB_PIDS; i++) {
+        if (!job->active[i] || job->child_stopped[i]) {
+            continue;
+        }
+        int status = 0;
+        int rc = waitpid_options(job->pids[i], &status,
+                                 ZWNOHANG | ZWUNTRACED);
+        if (rc == job->pids[i]) {
+            if (ZWIFSTOPPED(status)) {
+                job->child_stopped[i] = 1;
+            } else {
+                job->active[i] = 0;
+            }
+        }
+    }
+    job->stopped = active_children(job) != 0;
+    for (int i = 0; i < JOB_PIDS; i++) {
+        if (job->active[i] && !job->child_stopped[i]) {
+            job->stopped = 0;
+        }
+    }
+}
+
+static int parse_job_id(const char *value)
+{
+    if (value == 0) {
+        return -1;
+    }
+    if (*value == '%') {
+        value++;
+    }
+    if (*value == '\0') {
+        return -2;
+    }
+    int id = 0;
+    while (*value != '\0') {
+        if (*value < '0' || *value > '9') {
+            return -2;
+        }
+        id = id * 10 + (*value++ - '0');
+        if (id > 999) {
+            return -2;
+        }
+    }
+    return id;
+}
+
+static struct shell_job *select_job(const char *arg)
+{
+    int id = parse_job_id(arg);
+    struct shell_job *latest = 0;
+    for (int i = 0; i < JOB_MAX; i++) {
+        if (!jobs[i].used) {
+            continue;
+        }
+        if (id > 0 && jobs[i].id == id) {
+            return &jobs[i];
+        }
+        if (id == -1 && (latest == 0 || jobs[i].id > latest->id)) {
+            latest = &jobs[i];
+        }
+    }
+    if (id == -2) {
+        puts("sh: expected a job number like %1\n");
+        return 0;
+    }
+    if (latest == 0) {
+        puts("sh: no such job\n");
+    }
+    return latest;
+}
+
+static void print_job(const struct shell_job *job, const char *state)
+{
+    putchar('[');
+    put_int(job->id);
+    puts("] ");
+    puts(state);
+    puts(" ");
+    puts(job->command);
+    putchar('\n');
+}
+
+static int wait_job(struct shell_job *job)
+{
+    for (int i = 0; i < JOB_PIDS; i++) {
+        if (!job->active[i]) {
+            continue;
+        }
+        int status = 0;
+        int rc;
+        do {
+            rc = waitpid_options(job->pids[i], &status, ZWUNTRACED);
+        } while (rc == -ZE_INTR);
+        if (rc < 0) {
+            job->active[i] = 0;
+            continue;
+        }
+        if (ZWIFSTOPPED(status)) {
+            job->child_stopped[i] = 1;
+        } else {
+            report_status(job->names[i], status);
+            job->active[i] = 0;
+            job->child_stopped[i] = 0;
+        }
+    }
+    refresh_job(job);
+    return job->stopped;
+}
+
+static void resume_job(struct shell_job *job)
+{
+    (void)kill(-job->pgid, ZSIGCONT);
+    job->stopped = 0;
+    for (int i = 0; i < JOB_PIDS; i++) {
+        job->child_stopped[i] = 0;
+    }
+}
+
+static int builtin_jobs(void)
+{
+    int any = 0;
+    for (int i = 0; i < JOB_MAX; i++) {
+        if (!jobs[i].used) {
+            continue;
+        }
+        refresh_job(&jobs[i]);
+        any = 1;
+        print_job(&jobs[i], active_children(&jobs[i]) == 0 ? "Done" :
+                  (jobs[i].stopped ? "Stopped" : "Running"));
+        if (active_children(&jobs[i]) == 0) {
+            jobs[i].used = 0;
+        }
+    }
+    if (!any) {
+        puts("sh: no jobs\n");
+    }
+    return 0;
+}
+
+static int builtin_bg(const char *arg)
+{
+    struct shell_job *job = select_job(arg);
+    if (job == 0) {
+        return 0;
+    }
+    refresh_job(job);
+    if (active_children(job) == 0) {
+        print_job(job, "Done");
+        job->used = 0;
+        return 0;
+    }
+    resume_job(job);
+    print_job(job, "Running");
+    return 0;
+}
+
+static int builtin_fg(const char *arg)
+{
+    struct shell_job *job = select_job(arg);
+    if (job == 0) {
+        return 0;
+    }
+    refresh_job(job);
+    if (active_children(job) == 0) {
+        print_job(job, "Done");
+        job->used = 0;
+        return 0;
+    }
+    (void)tcsetpgrp(0, job->pgid);
+    if (job->stopped) {
+        resume_job(job);
+    }
+    int stopped = wait_job(job);
+    (void)tcsetpgrp(0, shell_pgid);
+    if (active_children(job) == 0) {
+        job->used = 0;
+    } else if (stopped) {
+        print_job(job, "Stopped");
+    }
+    return 0;
+}
 
 static void on_interrupt(int sig)
 {
     (void)sig;
-    shell_interrupted = 1;
+    shell_interrupted = ZSIGINT;
+}
+
+static void on_stop(int sig)
+{
+    (void)sig;
+    shell_interrupted = ZSIGTSTP;
 }
 
 static void print_error(const char *prefix, const char *arg, long err)
@@ -27,6 +296,7 @@ static void print_error(const char *prefix, const char *arg, long err)
 static void print_help(void)
 {
     puts("sh: builtins: cd [DIR], pwd, echo ARGS..., help, exit\n");
+    puts("sh: job control: jobs, fg [%job], bg [%job], command &\n");
     puts("sh: external commands live in /bin (cat, ls, sh, init, child)\n");
 }
 
@@ -69,6 +339,15 @@ static int run_builtin(int argc, char **argv)
         }
         return 0;
     }
+    if (strcmp(argv[0], "jobs") == 0) {
+        return builtin_jobs();
+    }
+    if (strcmp(argv[0], "fg") == 0) {
+        return builtin_fg(argc > 1 ? argv[1] : 0);
+    }
+    if (strcmp(argv[0], "bg") == 0) {
+        return builtin_bg(argc > 1 ? argv[1] : 0);
+    }
     return -1;
 }
 
@@ -76,7 +355,8 @@ static int is_builtin(const char *cmd)
 {
     return strcmp(cmd, "exit") == 0 || strcmp(cmd, "help") == 0 ||
            strcmp(cmd, "echo") == 0 || strcmp(cmd, "pwd") == 0 ||
-           strcmp(cmd, "cd") == 0;
+           strcmp(cmd, "cd") == 0 || strcmp(cmd, "jobs") == 0 ||
+           strcmp(cmd, "fg") == 0 || strcmp(cmd, "bg") == 0;
 }
 
 static int parse_words(char *line, char **argv, int max)
@@ -170,7 +450,8 @@ static int wait_for_command(int pid, const char *cmd)
     return status;
 }
 
-static void run_external(int argc, char **argv)
+static void run_external(int argc, char **argv, int background,
+                         const char *command)
 {
     int pid = fork();
     if (pid < 0) {
@@ -182,14 +463,30 @@ static void run_external(int argc, char **argv)
         execute_command(argc, argv);
     }
     (void)setpgid(pid, pid);
-    int shell_pgid = getpgid(0);
+    struct shell_job *job = add_job(pid, pid, 0, command, argv[0], 0);
+    if (job == 0) {
+        puts("sh: job table full\n");
+        (void)kill(pid, ZSIGTERM);
+        (void)wait_for_command(pid, argv[0]);
+        return;
+    }
+    if (background) {
+        print_job(job, "Running");
+        return;
+    }
     (void)tcsetpgrp(0, pid);
-    (void)wait_for_command(pid, argv[0]);
+    int stopped = wait_job(job);
     (void)tcsetpgrp(0, shell_pgid);
+    if (active_children(job) == 0) {
+        job->used = 0;
+    } else if (stopped) {
+        print_job(job, "Stopped");
+    }
 }
 
 static int run_pipeline(int left_argc, char **left_argv,
-                        int right_argc, char **right_argv)
+                        int right_argc, char **right_argv,
+                        int background, const char *command)
 {
     int fds[2];
     int rc = pipe(fds);
@@ -221,7 +518,6 @@ static int run_pipeline(int left_argc, char **left_argv,
         close(fds[0]);
         close(fds[1]);
         print_error("fork", right_argv[0], right_pid);
-        int shell_pgid = getpgid(0);
         (void)tcsetpgrp(0, left_pid);
         (void)wait_for_command(left_pid, left_argv[0]);
         (void)tcsetpgrp(0, shell_pgid);
@@ -240,15 +536,28 @@ static int run_pipeline(int left_argc, char **left_argv,
 
     close(fds[0]);
     close(fds[1]);
-    int shell_pgid = getpgid(0);
-    (void)tcsetpgrp(0, left_pid);
-    int left_status = 0;
-    if (waitpid(left_pid, &left_status) < 0) {
-        print_error("waitpid", left_argv[0], -ZE_CHILD);
+    struct shell_job *job = add_job(left_pid, left_pid, right_pid, command,
+                                    left_argv[0], right_argv[0]);
+    if (job == 0) {
+        puts("sh: job table full\n");
+        (void)kill(-left_pid, ZSIGTERM);
+        (void)wait_for_command(left_pid, left_argv[0]);
+        (void)wait_for_command(right_pid, right_argv[0]);
+        return 127;
     }
-    int status = wait_for_command(right_pid, right_argv[0]);
+    if (background) {
+        print_job(job, "Running");
+        return 0;
+    }
+    (void)tcsetpgrp(0, left_pid);
+    int stopped = wait_job(job);
     (void)tcsetpgrp(0, shell_pgid);
-    return status;
+    if (active_children(job) == 0) {
+        job->used = 0;
+    } else if (stopped) {
+        print_job(job, "Stopped");
+    }
+    return 0;
 }
 
 int main(void)
@@ -259,9 +568,13 @@ int main(void)
         .flags = 0,
         .restorer = 0
     };
+    struct zeros_sigaction sigtstp_action = sigint_action;
+    sigtstp_action.handler = (unsigned long)on_stop;
     (void)setpgid(0, 0);
+    shell_pgid = getpgid(0);
     (void)sigaction(ZSIGINT, &sigint_action, 0);
-    (void)tcsetpgrp(0, getpgid(0));
+    (void)sigaction(ZSIGTSTP, &sigtstp_action, 0);
+    (void)tcsetpgrp(0, shell_pgid);
     puts("sh: ZerOS user shell (type 'help' for commands)\n");
     for (;;) {
         puts("zsh> ");
@@ -273,8 +586,9 @@ int main(void)
             long n = read(0, &c, 1);
             if (n <= 0) {
                 if (n == -ZE_INTR && shell_interrupted) {
+                    int sig = shell_interrupted;
                     shell_interrupted = 0;
-                    puts("^C\n");
+                    puts(sig == ZSIGTSTP ? "^Z\n" : "^C\n");
                     len = 0;
                     aborted = 1;
                     break;
@@ -314,6 +628,18 @@ int main(void)
         }
         line[len] = '\0';
 
+        int background = 0;
+        int end = len - 1;
+        while (end >= 0 && (line[end] == ' ' || line[end] == '\t')) {
+            end--;
+        }
+        if (end >= 0 && line[end] == '&') {
+            background = 1;
+            line[end] = '\0';
+        }
+        char command[LINE_MAX];
+        memcpy(command, line, strlen(line) + 1);
+
         char *pipe_token = strchr(line, '|');
         if (pipe_token != 0) {
             if (strchr(pipe_token + 1, '|') != 0) {
@@ -329,7 +655,8 @@ int main(void)
                 puts("sh: expected a command on both sides of |\n");
                 continue;
             }
-            (void)run_pipeline(left_argc, left_argv, right_argc, right_argv);
+            (void)run_pipeline(left_argc, left_argv, right_argc, right_argv,
+                               background, command);
             continue;
         }
 
@@ -342,12 +669,12 @@ int main(void)
         if (argc == 0) {
             continue;
         }
-        if (is_builtin(argv[0])) {
+        if (is_builtin(argv[0]) && !background) {
             if (run_builtin(argc, argv)) {
                 return 0;
             }
             continue;
         }
-        run_external(argc, argv);
+        run_external(argc, argv, background, command);
     }
 }

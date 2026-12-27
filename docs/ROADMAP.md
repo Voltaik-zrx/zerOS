@@ -43,7 +43,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
 - [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
-- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn`, interruptible waits, group signal, terminal foreground owner, foreground `sh` command/pipeline geçişi, SIGSTOP/SIGTSTP/SIGCONT durumları ve `waitpid` stop raporu eklendi; Ctrl+Z, `jobs`/`fg`/`bg` shell desteği eksik)
+- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn`, interruptible waits, group signal, terminal foreground owner, SIGSTOP/SIGTSTP/SIGCONT, `waitpid` stop raporu ve `/bin/sh` `jobs`/`fg`/`bg`/`&` desteği eklendi; arka plan terminal okuması için SIGTTIN ve tam POSIX TTY disiplinleri eksik)
 
 ## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
 
@@ -58,9 +58,9 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
 
-### Sonraki küçük aşama — süreç denetimi temeli
+### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 
-`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Caught handler'lar kernel kayıt çerçevesi + `sigreturn` trampoline ile dönüyor; pending sinyal `waitpid`, pipe ve console beklemelerini `-ZE_INTR` ile kesebiliyor. `kill(0, sig)` ve `kill(-pgid, sig)` process group'a gönderim yapıyor. SIGSTOP/SIGTSTP görevleri durduruyor, SIGCONT devam ettiriyor; `waitpid` stop durumunu options ile raporluyor. Sıradaki dilim Ctrl+Z terminal iletimi ve shell job tablosu/`jobs`/`fg`/`bg`.
+`/bin/sh` tek `|` ile iki komut çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Caught handler'lar kernel kayıt çerçevesi + `sigreturn` trampoline ile dönüyor; pending sinyal `waitpid`, pipe ve console beklemelerini `-ZE_INTR` ile kesebiliyor. `kill(0, sig)` ve `kill(-pgid, sig)` process group'a gönderim yapıyor. Ctrl+Z foreground group'u durduruyor; `waitpid` stop durumunu options ile raporluyor; `jobs`, `bg`, `fg` ve `&` çalışıyor. Sıradaki küçük iş arka plan terminal okumasını SIGTTIN ile engellemek ve job notification davranışını iyileştirmek.
 
 ## M4 — Sürücüler ve terminal altyapısı
 

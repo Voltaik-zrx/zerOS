@@ -13,7 +13,7 @@ void proc_init(void);
 /* Spawn a user ELF from the VFS as a ring-3 process. Returns pid or -errno. */
 int proc_spawn_path(const char *path);
 int proc_spawn_builtin(const char *name);
-int proc_waitpid(int pid, int *status);
+int proc_waitpid(int pid, int *status, int options);
 int proc_fork(struct regs *r);
 int proc_exec(struct regs *r, const char *path,
               const char *const *argv, int argc);

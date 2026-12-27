@@ -33,6 +33,7 @@ enum task_state {
     TASK_RUNNABLE,
     TASK_RUNNING,
     TASK_SLEEPING,
+    TASK_STOPPED,
     TASK_ZOMBIE
 };
 
@@ -44,6 +45,7 @@ struct task {
     enum task_state state;
     int is_user;
     int exit_code;
+    int stop_signal;
     int quantum;
     int wait_pid;
     int orphaned;
@@ -506,12 +508,26 @@ static void schedule(void)
     }
 }
 
+static int waitpid_matches(int pid, const struct task *child)
+{
+    if (pid == -1) {
+        return 1;
+    }
+    if (pid > 0) {
+        return child->pid == pid;
+    }
+    if (pid < 0) {
+        return child->pgid == -pid;
+    }
+    return child->pgid == current->pgid;
+}
+
 static void wake_parent(struct task *child)
 {
     struct task *parent = find_task(child->ppid);
     if (parent != NULL && parent->state == TASK_SLEEPING &&
         parent->wake_tick == 0 &&
-        (parent->wait_pid == -1 || parent->wait_pid == child->pid)) {
+        waitpid_matches(parent->wait_pid, child)) {
         parent->state = TASK_RUNNABLE;
     }
 }
@@ -719,8 +735,12 @@ int proc_exec(struct regs *r, const char *path,
     return 0;
 }
 
-int proc_waitpid(int pid, int *status)
+int proc_waitpid(int pid, int *status, int options)
 {
+    if (pid == (-2147483647 - 1) ||
+        (options & ~(ZWNOHANG | ZWUNTRACED)) != 0) {
+        return -ZE_INVAL;
+    }
     for (;;) {
         uint64_t flags;
         __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
@@ -737,10 +757,20 @@ int proc_waitpid(int pid, int *status)
             if (t->state == TASK_UNUSED || t->ppid != current->pid) {
                 continue;
             }
-            if (pid > 0 && t->pid != pid) {
+            if (!waitpid_matches(pid, t)) {
                 continue;
             }
             match_exists = 1;
+            if (t->state == TASK_STOPPED && (options & ZWUNTRACED)) {
+                int cpid = t->pid;
+                if (status != NULL) {
+                    *status = (t->stop_signal << 8) | 0x7f;
+                }
+                if (flags & (1ULL << 9)) {
+                    __asm__ volatile("sti" ::: "memory");
+                }
+                return cpid;
+            }
             if (t->state == TASK_ZOMBIE) {
                 child = t;
                 break;
@@ -764,6 +794,12 @@ int proc_waitpid(int pid, int *status)
                 __asm__ volatile("sti" ::: "memory");
             }
             return -ZE_CHILD;
+        }
+        if (options & ZWNOHANG) {
+            if (flags & (1ULL << 9)) {
+                __asm__ volatile("sti" ::: "memory");
+            }
+            return 0;
         }
         current->wake_tick = 0;
         current->wait_pid = pid;
@@ -905,6 +941,14 @@ int proc_sigaction(int sig, const struct zeros_sigaction *action,
 static void queue_signal(struct task *t, int sig)
 {
     uint64_t bit = 1ULL << sig;
+    if (sig == ZSIGCONT) {
+        t->pending_signals &= ~((1ULL << ZSIGSTOP) | (1ULL << ZSIGTSTP));
+        if (t->state == TASK_STOPPED) {
+            t->state = TASK_RUNNABLE;
+        }
+    } else if (sig == ZSIGSTOP || sig == ZSIGTSTP) {
+        t->pending_signals &= ~(1ULL << ZSIGCONT);
+    }
     if (t->sigactions[sig].handler == ZSIG_IGN) {
         return;
     }
@@ -990,6 +1034,18 @@ void proc_deliver_signal(struct regs *r)
         current->pending_signals &= ~bit;
         struct zeros_sigaction *act = &current->sigactions[sig];
         if (act->handler == ZSIG_IGN) {
+            ready = current->pending_signals & ~current->blocked_signals;
+            continue;
+        }
+        if (sig == ZSIGCONT && act->handler == ZSIG_DFL) {
+            ready = current->pending_signals & ~current->blocked_signals;
+            continue;
+        }
+        if ((sig == ZSIGSTOP || sig == ZSIGTSTP) && act->handler == ZSIG_DFL) {
+            current->stop_signal = sig;
+            current->state = TASK_STOPPED;
+            wake_parent(current);
+            schedule();
             ready = current->pending_signals & ~current->blocked_signals;
             continue;
         }
@@ -1384,6 +1440,7 @@ static const char *state_name(enum task_state st)
     case TASK_RUNNABLE: return "run";
     case TASK_RUNNING:  return "cur";
     case TASK_SLEEPING: return "slp";
+    case TASK_STOPPED:  return "stp";
     case TASK_ZOMBIE:   return "zmb";
     default:            return "---";
     }

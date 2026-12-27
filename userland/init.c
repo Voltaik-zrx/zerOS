@@ -622,6 +622,25 @@ int main(void)
     }
     puts("init: process-group signal/terminal owner ok\n");
 
+    pid = fork();
+    if (pid < 0) {
+        fail("fork stopped child");
+    }
+    if (pid == 0) {
+        for (;;) {
+            sleep_ms(20);
+        }
+    }
+    if (waitpid_options(pid, &st, ZWNOHANG | ZWUNTRACED) != 0 ||
+        kill(pid, ZSIGSTOP) != 0 ||
+        waitpid_options(pid, &st, ZWUNTRACED) != pid ||
+        !ZWIFSTOPPED(st) || ZWSTOPSIG(st) != ZSIGSTOP ||
+        kill(pid, ZSIGCONT) != 0 || kill(pid, ZSIGTERM) != 0 ||
+        waitpid(pid, &st) != pid || st != 128 + ZSIGTERM) {
+        fail("stop/continue waitpid semantics");
+    }
+    puts("init: stop/continue waitpid semantics ok\n");
+
     struct zeros_sigaction ignore_term = {
         .handler = ZSIG_IGN,
         .mask = 0,

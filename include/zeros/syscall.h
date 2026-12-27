@@ -107,9 +107,17 @@
 #define ZSIG_DFL    0
 #define ZSIG_IGN    1
 #define ZSIGKILL    9
+#define ZSIGCONT    18
 #define ZSIGSTOP    19
+#define ZSIGTSTP    20
 #define ZSIGINT     2
 #define ZSIGTERM    15
+
+/* waitpid options and status helpers. */
+#define ZWNOHANG    0x1
+#define ZWUNTRACED  0x2
+#define ZWIFSTOPPED(status) (((status) & 0xff) == 0x7f)
+#define ZWSTOPSIG(status)   (((status) >> 8) & 0xff)
 
 struct zeros_sigaction {
     unsigned long handler;

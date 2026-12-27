@@ -167,7 +167,7 @@ static void cmd_run_user(const char *name)
     }
     kprintf("user: started %s as pid %d\n", name, pid);
     int status = 0;
-    int rc = proc_waitpid(pid, &status);
+    int rc = proc_waitpid(pid, &status, 0);
     if (rc < 0) {
         kprintf("user: waitpid failed (%d)\n", rc);
     } else {

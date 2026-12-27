@@ -555,8 +555,8 @@ void syscall_dispatch(struct regs *r)
     }
     case SYS_WAITPID: {
         int status = 0;
-        int rc = proc_waitpid((int)a1, &status);
-        if (rc >= 0 && a2 != 0) {
+        int rc = proc_waitpid((int)a1, &status, (int)a3);
+        if (rc > 0 && a2 != 0) {
             if (copy_to_user(a2, &status, sizeof(status)) != 0) {
                 ret = -ZE_FAULT;
             } else {

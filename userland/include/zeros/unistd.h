@@ -22,6 +22,7 @@ int fork(void);
 int exec(const char *path);
 int execve(const char *path, char *const argv[]);
 int waitpid(int pid, int *status);
+int waitpid_options(int pid, int *status, int options);
 int kill(int pid, int sig);
 int sigaction(int sig, const struct zeros_sigaction *action,
               struct zeros_sigaction *old_action);

@@ -94,7 +94,12 @@ int execve(const char *path, char *const argv[])
 
 int waitpid(int pid, int *status)
 {
-    return (int)syscall6(SYS_WAITPID, pid, (long)status, 0, 0, 0, 0);
+    return waitpid_options(pid, status, 0);
+}
+
+int waitpid_options(int pid, int *status, int options)
+{
+    return (int)syscall6(SYS_WAITPID, pid, (long)status, options, 0, 0, 0);
 }
 
 int kill(int pid, int sig)

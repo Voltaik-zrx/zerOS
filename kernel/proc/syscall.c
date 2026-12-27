@@ -276,7 +276,47 @@ static int64_t sys_write(int fd, uint64_t buf, size_t len)
     if (!f->node->writable) {
         return -ZE_ROFS;
     }
-    return -ZE_INVAL;
+    char tmp[256];
+    size_t done = 0;
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > sizeof(tmp)) chunk = sizeof(tmp);
+        if (copy_from_user(tmp, buf + done, chunk) != 0) return done ? (int64_t)done : -ZE_FAULT;
+        uint64_t offset = (f->flags & ZO_APPEND) ? f->node->size : f->offset;
+        int64_t n = vfs_write_node(f->node, offset, tmp, chunk);
+        if (n < 0) return done ? (int64_t)done : n;
+        f->offset = offset + (uint64_t)n;
+        done += (size_t)n;
+        if ((size_t)n < chunk) break;
+    }
+    return (int64_t)done;
+}
+
+static int create_path(const char *path, struct vfs_node **out)
+{
+    char parent_path[ZEROS_PATH_MAX];
+    char name[ZEROS_NAME_MAX];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(parent_path) || path[len - 1] == '/') return -ZE_INVAL;
+    size_t slash = len;
+    while (slash > 0 && path[slash - 1] != '/') slash--;
+    size_t name_len = len - slash;
+    if (name_len == 0 || name_len >= sizeof(name)) return -ZE_NAMETOOLONG;
+    memcpy(name, path + slash, name_len);
+    name[name_len] = '\0';
+    if (slash == 0) {
+        strncpy(parent_path, ".", sizeof(parent_path));
+    } else if (slash == 1) {
+        strncpy(parent_path, "/", sizeof(parent_path));
+    } else {
+        memcpy(parent_path, path, slash - 1);
+        parent_path[slash - 1] = '\0';
+    }
+    struct vfs_node *parent = NULL;
+    int rc = vfs_lookup(proc_cwd_node(), parent_path, &parent);
+    if (rc != 0) return rc;
+    *out = vfs_create_file(parent, name);
+    return *out == NULL ? -ZE_ROFS : 0;
 }
 
 static int64_t sys_open(const char *path, int flags)
@@ -289,9 +329,11 @@ static int64_t sys_open(const char *path, int flags)
     int rc = vfs_lookup(proc_cwd_node(), path, &node);
     if (rc != 0) {
         if (rc == -ZE_NOENT && (flags & ZO_CREAT)) {
-            return -ZE_ROFS;
+            rc = create_path(path, &node);
+            if (rc != 0) return rc;
+        } else {
+            return rc;
         }
-        return rc;
     }
     if (node->type == ZDT_DIR) {
         if (acc != ZO_RDONLY) {
@@ -307,11 +349,16 @@ static int64_t sys_open(const char *path, int flags)
         if ((flags & ZO_TRUNC) && !node->writable) {
             return -ZE_ROFS;
         }
+        if (flags & ZO_TRUNC) {
+            rc = vfs_truncate_node(node);
+            if (rc != 0) return rc;
+        }
     }
     struct file *f = file_alloc_node(node, flags);
     if (f == NULL) {
         return -ZE_NOMEM;
     }
+    if (flags & ZO_APPEND) f->offset = node->size;
     int fd = proc_fd_install(f);
     if (fd < 0) {
         file_put(f);

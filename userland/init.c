@@ -115,8 +115,8 @@ int main(void)
     if (open("/etc/motd", ZO_WRONLY) != -ZE_ROFS) {
         fail("open write rofs");
     }
-    if (open("/no/such", ZO_RDONLY | ZO_CREAT) != -ZE_ROFS) {
-        fail("open create rofs");
+    if (open("/no/such", ZO_RDONLY | ZO_CREAT) != -ZE_NOENT) {
+        fail("open create missing parent");
     }
 
     fd = open("/bin", ZO_RDONLY);
@@ -196,6 +196,27 @@ int main(void)
     }
     close(fd);
     puts("init: /proc information nodes ok\n");
+
+    fd = open("/tmp/ramfs-test", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+    if (fd < 0 || write(fd, "ramfs", 5) != 5 || lseek(fd, 0, ZSEEK_SET) != 0 ||
+        read(fd, buf, 5) != 5 || memcmp(buf, "ramfs", 5) != 0) {
+        fail("writable ramfs create/write/read");
+    }
+    close(fd);
+    fd = open("/tmp/ramfs-test", ZO_WRONLY | ZO_APPEND);
+    if (fd < 0 || write(fd, "-append", 7) != 7) {
+        fail("writable ramfs append");
+    }
+    close(fd);
+    fd = open("/tmp/ramfs-test", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, 12) != 12 || memcmp(buf, "ramfs-append", 12) != 0) {
+        fail("writable ramfs append contents");
+    }
+    close(fd);
+    if (open("/etc/new-file", ZO_CREAT | ZO_WRONLY) != -ZE_ROFS) {
+        fail("read-only filesystem create protection");
+    }
+    puts("init: writable ramfs ok\n");
 
     char cwd[ZEROS_PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) <= 0 || strcmp(cwd, "/") != 0) {

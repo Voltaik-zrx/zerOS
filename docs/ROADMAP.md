@@ -58,7 +58,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] GPT header/table CRC doğrulaması, 128 girdiye kadar GPT bölüm seçimi ve ikinci QEMU diskinden kullanıcı alanı mount testi
 - [x] `/proc/uptime`, `/proc/meminfo`, `/proc/partitions` salt okunur bilgi düğümleri; ring-3 okuma testi
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
-- [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
+- [x] `/tmp` altında yazılabilir ramfs; `O_CREAT`/`O_TRUNC`/append ve ring-3 read/write testleri (dosya başına 1 MiB sınır)
+- [ ] IRQ14/15 ve DMA tabanlı ATA, RAM disk
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

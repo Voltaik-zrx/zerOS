@@ -92,6 +92,8 @@ void vfs_init(void)
     root_node->next = NULL;
     root_node->data = NULL;
     root_node->size = 0;
+    root_node->capacity = 0;
+    root_node->data_owned = 0;
     root_node->writable = 0;
 }
 
@@ -138,6 +140,13 @@ void procfs_init(void)
         if (node == NULL) { kprintf("[vfs] warning: cannot create /proc/%s\n", names[i]); continue; }
         node->device = devices[i];
     }
+}
+
+void ramfs_init(void)
+{
+    struct vfs_node *tmp = vfs_add_node(root_node, "tmp", ZDT_DIR, NULL, 0, 1);
+    if (tmp == NULL) kprintf("[vfs] warning: cannot create writable /tmp ramfs\n");
+    else kprintf("[vfs] writable ramfs ready at /tmp\n");
 }
 
 static struct vfs_node *find_child(struct vfs_node *dir, const char *name)
@@ -195,6 +204,8 @@ static struct vfs_node *vfs_add_node_impl(struct vfs_node *dir,
     node->device = VFS_DEVICE_NONE;
     node->data = (type == ZDT_FILE) ? data : NULL;
     node->size = (type == ZDT_FILE) ? size : 0;
+    node->capacity = (type == ZDT_FILE) ? size : 0;
+    node->data_owned = 0;
     node->parent = dir;
     node->children = NULL;
     node->next = NULL;
@@ -221,6 +232,24 @@ struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
                               uint64_t size, uint32_t writable)
 {
     return vfs_add_node_impl(dir, name, type, data, size, writable, NULL);
+}
+
+struct vfs_node *vfs_create_file(struct vfs_node *parent, const char *name)
+{
+    if (parent == NULL || parent->type != ZDT_DIR || !parent->writable) return NULL;
+    return vfs_add_node(parent, name, ZDT_FILE, NULL, 0, 1);
+}
+
+int vfs_truncate_node(struct vfs_node *node)
+{
+    if (node == NULL || node->type != ZDT_FILE) return -ZE_INVAL;
+    if (!node->writable) return -ZE_ROFS;
+    if (node->data_owned && node->data != NULL) kfree((void *)node->data);
+    node->data = NULL;
+    node->size = 0;
+    node->capacity = 0;
+    node->data_owned = 0;
+    return 0;
 }
 
 struct vfs_node *vfs_add_node_tracked(struct vfs_node *dir, const char *name,
@@ -356,6 +385,33 @@ int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf,
         len = (size_t)avail;
     }
     memcpy(buf, node->data + off, len);
+    return (int64_t)len;
+}
+
+int64_t vfs_write_node(struct vfs_node *node, uint64_t off, const void *buf,
+                       size_t len)
+{
+    if (node == NULL || (buf == NULL && len != 0)) return -ZE_INVAL;
+    if (node->type != ZDT_FILE) return -ZE_ISDIR;
+    if (!node->writable) return -ZE_ROFS;
+    if (len == 0) return 0;
+    if (off > 1024 * 1024ULL || len > 1024 * 1024ULL - off) return -ZE_NOSPC;
+    uint64_t end = off + len;
+    if (end > node->capacity) {
+        uint64_t capacity = node->capacity ? node->capacity : 64;
+        while (capacity < end) capacity *= 2;
+        if (capacity > 1024 * 1024ULL) capacity = 1024 * 1024ULL;
+        uint8_t *data = kmalloc((size_t)capacity);
+        if (data == NULL) return -ZE_NOMEM;
+        if (node->size != 0) memcpy(data, node->data, (size_t)node->size);
+        if (capacity > node->size) memset(data + node->size, 0, (size_t)(capacity - node->size));
+        if (node->data_owned && node->data != NULL) kfree((void *)node->data);
+        node->data = data;
+        node->capacity = capacity;
+        node->data_owned = 1;
+    }
+    memcpy((uint8_t *)node->data + off, buf, len);
+    if (end > node->size) node->size = end;
     return (int64_t)len;
 }
 

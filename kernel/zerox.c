@@ -77,6 +77,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     }
     devfs_init();
     procfs_init();
+    ramfs_init();
     kprintf("[vfs] /proc uptime, memory and partition information ready\n");
     kprintf("[vfs] /dev/null and /dev/zero devices ready\n");
     proc_init();

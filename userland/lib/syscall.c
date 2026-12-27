@@ -32,6 +32,21 @@ int close(int fd)
     return (int)syscall6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
 }
 
+int dup(int fd)
+{
+    return (int)syscall6(SYS_DUP, fd, 0, 0, 0, 0, 0);
+}
+
+int dup2(int oldfd, int newfd)
+{
+    return (int)syscall6(SYS_DUP2, oldfd, newfd, 0, 0, 0, 0);
+}
+
+int fcntl(int fd, int command, long argument)
+{
+    return (int)syscall6(SYS_FCNTL, fd, command, argument, 0, 0, 0);
+}
+
 long lseek(int fd, long offset, int whence)
 {
     return syscall6(SYS_LSEEK, fd, offset, whence, 0, 0, 0);

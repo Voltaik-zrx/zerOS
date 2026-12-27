@@ -29,6 +29,10 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     printf 'memtest\n'
     sleep 0.1
     printf 'vmmtest\n'
+    sleep 0.2
+    printf 'zerofstest\n'
+    sleep 0.1
+    printf 'proctest\n'
     sleep 0.3
     printf 'disk\n'
     sleep 0.2
@@ -104,6 +108,8 @@ check "ZerOS 0.1.0 / Zerox 0.1.0"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
 check "vmmtest: PASS"
+check "zerofstest: PASS"
+check "proctest: PASS"
 check "disktest: PASS (ATA PIO write/read/flush"
 check "part1: type=0x83 start=1 sectors=127"
 check "disk: Zerofs partition mounted at /disk"
@@ -118,10 +124,14 @@ check "init: /dev/zero read ok"
 check "init: cwd and relative paths ok"
 check "init: disk fs ok"
 check "init: fork shares file offsets ok"
+check "init: dup/dup2/fcntl ok"
+check "init: close-on-exec ok"
+check "child: close-on-exec ok"
 check "init: fork+wait ok status=42"
 check "child: exec ok pid="
 check "init: exec child ok status=7"
 check "init: execve argv + vfs cat ok"
+check "init: execve max argv ok"
 check "init: sleep ok"
 check "init: worker A"
 check "init: worker B"
@@ -150,6 +160,12 @@ check "sh: builtins: cd [DIR], pwd, echo ARGS..., help, exit"
 check "zsh> exit"
 check "sh: bye"
 check "pid=0 ppid=0 state=cur name=kshell *"
+if grep -q "state=zmb" "$OUT"; then
+    echo "FAIL : no orphan zombies after init"
+    exit 1
+else
+    echo "ok   : no orphan zombies after init"
+fi
 check "ZerOS serial shell works"
 check "zbash: boguscmd: command not found"
 check "zbash (Bash-compatible scripting shell):"

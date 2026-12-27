@@ -92,12 +92,15 @@ static int valid_name(const char *name)
     return 1;
 }
 
-struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
-                              uint32_t type, const uint8_t *data,
-                              uint64_t size, uint32_t writable)
+static struct vfs_node *vfs_add_node_impl(struct vfs_node *dir,
+                                           const char *name, uint32_t type,
+                                           const uint8_t *data, uint64_t size,
+                                           uint32_t writable,
+                                           struct vfs_node **created)
 {
     if (dir == NULL || dir->type != ZDT_DIR || !valid_name(name) ||
-        (type != ZDT_DIR && type != ZDT_FILE)) {
+        (type != ZDT_DIR && type != ZDT_FILE) ||
+        (type == ZDT_FILE && size != 0 && data == NULL)) {
         return NULL;
     }
     if (find_child(dir, name) != NULL) {
@@ -117,6 +120,7 @@ struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
     node->parent = dir;
     node->children = NULL;
     node->next = NULL;
+    node->txn_next = NULL;
 
     if (dir->children == NULL) {
         dir->children = node;
@@ -127,7 +131,57 @@ struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
         }
         tail->next = node;
     }
+    if (created != NULL) {
+        node->txn_next = *created;
+        *created = node;
+    }
     return node;
+}
+
+struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
+                              uint32_t type, const uint8_t *data,
+                              uint64_t size, uint32_t writable)
+{
+    return vfs_add_node_impl(dir, name, type, data, size, writable, NULL);
+}
+
+struct vfs_node *vfs_add_node_tracked(struct vfs_node *dir, const char *name,
+                                      uint32_t type, const uint8_t *data,
+                                      uint64_t size, uint32_t writable,
+                                      struct vfs_node **created)
+{
+    if (created == NULL) {
+        return NULL;
+    }
+    return vfs_add_node_impl(dir, name, type, data, size, writable, created);
+}
+
+void vfs_commit_nodes(struct vfs_node *created)
+{
+    while (created != NULL) {
+        struct vfs_node *next = created->txn_next;
+        created->txn_next = NULL;
+        created = next;
+    }
+}
+
+void vfs_rollback_nodes(struct vfs_node *created)
+{
+    while (created != NULL) {
+        struct vfs_node *node = created;
+        created = node->txn_next;
+        struct vfs_node *parent = node->parent;
+        if (parent != NULL) {
+            struct vfs_node **link = &parent->children;
+            while (*link != NULL && *link != node) {
+                link = &(*link)->next;
+            }
+            if (*link == node) {
+                *link = node->next;
+            }
+        }
+        kfree(node);
+    }
 }
 
 int vfs_lookup(struct vfs_node *base, const char *path,

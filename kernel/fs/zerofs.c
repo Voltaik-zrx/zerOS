@@ -42,17 +42,19 @@ static struct vfs_node *find_child(struct vfs_node *dir, const char *name)
 }
 
 /* Create (or return) the directory `name` under `dir`. */
-static struct vfs_node *ensure_dir(struct vfs_node *dir, const char *name)
+static struct vfs_node *ensure_dir(struct vfs_node *dir, const char *name,
+                                   struct vfs_node **created)
 {
     struct vfs_node *child = find_child(dir, name);
     if (child != NULL) {
         return (child->type == ZDT_DIR) ? child : NULL;
     }
-    return vfs_add_node(dir, name, ZDT_DIR, NULL, 0, 0);
+    return vfs_add_node_tracked(dir, name, ZDT_DIR, NULL, 0, 0, created);
 }
 
 /* Resolve or create a slash-separated mountpoint path under the root. */
-static struct vfs_node *ensure_mount_dir(const char *mountpoint)
+static struct vfs_node *ensure_mount_dir(const char *mountpoint,
+                                         struct vfs_node **created)
 {
     struct vfs_node *dir = vfs_root();
     const char *p = mountpoint;
@@ -74,7 +76,7 @@ static struct vfs_node *ensure_mount_dir(const char *mountpoint)
         char comp[ZEROS_NAME_MAX];
         memcpy(comp, start, len);
         comp[len] = '\0';
-        dir = ensure_dir(dir, comp);
+        dir = ensure_dir(dir, comp, created);
         if (dir == NULL) {
             return NULL;
         }
@@ -85,7 +87,8 @@ static struct vfs_node *ensure_mount_dir(const char *mountpoint)
 /* Add one image entry path relative to `base` (mount init uses the
  * mountpoint directory instead of the VFS root). */
 static int add_path_at(struct vfs_node *base, const char *path,
-                       uint32_t type, const uint8_t *data, uint64_t size)
+                       uint32_t type, const uint8_t *data, uint64_t size,
+                       struct vfs_node **created)
 {
     struct vfs_node *dir = base;
     const char *p = path;
@@ -120,16 +123,25 @@ static int add_path_at(struct vfs_node *base, const char *path,
                 }
                 return -ZE_EXIST;
             }
-            if (vfs_add_node(dir, comp, type,
-                             type == ZDT_FILE ? data : NULL,
-                             type == ZDT_FILE ? size : 0, 0) == NULL) {
+            struct vfs_node *added = created != NULL
+                ? vfs_add_node_tracked(dir, comp, type,
+                                       type == ZDT_FILE ? data : NULL,
+                                       type == ZDT_FILE ? size : 0, 0,
+                                       created)
+                : vfs_add_node(dir, comp, type,
+                               type == ZDT_FILE ? data : NULL,
+                               type == ZDT_FILE ? size : 0, 0);
+            if (added == NULL) {
                 return -ZE_NOMEM;
             }
             return 0;
         }
 
         if (child == NULL) {
-            child = vfs_add_node(dir, comp, ZDT_DIR, NULL, 0, 0);
+            child = created != NULL
+                ? vfs_add_node_tracked(dir, comp, ZDT_DIR, NULL, 0, 0,
+                                       created)
+                : vfs_add_node(dir, comp, ZDT_DIR, NULL, 0, 0);
             if (child == NULL) {
                 return -ZE_NOMEM;
             }
@@ -192,7 +204,7 @@ void zerofs_init(const uint8_t *image, size_t len)
             kpanic("zerofs: relative path in image: %s", path);
         }
 
-        int rc = add_path_at(vfs_root(), path, type, data, data_len);
+        int rc = add_path_at(vfs_root(), path, type, data, data_len, NULL);
         if (rc != 0) {
             kpanic("zerofs: cannot add %s (error %d)", path, rc);
         }
@@ -212,8 +224,7 @@ void zerofs_init(const uint8_t *image, size_t len)
 int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint)
 {
     if (image == NULL || len < 16 || mountpoint == NULL ||
-        mountpoint[0] != '/' ||
-        memcmp(image, "ZEROFS1\0", 8) != 0) {
+        mountpoint[0] != '/' || memcmp(image, "ZEROFS1\0", 8) != 0) {
         return -ZE_INVAL;
     }
     uint32_t version = rd32(image + 8);
@@ -222,15 +233,17 @@ int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint)
         return -ZE_INVAL;
     }
 
-    struct vfs_node *base = ensure_mount_dir(mountpoint);
+    struct vfs_node *created = NULL;
+    struct vfs_node *base = ensure_mount_dir(mountpoint, &created);
     if (base == NULL) {
+        vfs_rollback_nodes(created);
         return -ZE_INVAL;
     }
 
     size_t off = 16;
     for (uint32_t i = 0; i < entries; i++) {
-        if (off + 12 > len) {
-            return -ZE_INVAL;
+        if (len - off < 12) {
+            goto invalid_image;
         }
         uint32_t type = rd32(image + off);
         uint32_t path_len = rd32(image + off + 4);
@@ -240,34 +253,35 @@ int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint)
         if ((type != ZDT_DIR && type != ZDT_FILE) ||
             path_len == 0 || path_len > ZEROS_PATH_MAX ||
             path_len > len - off) {
-            return -ZE_INVAL;
+            goto invalid_image;
         }
         char path[ZEROS_PATH_MAX + 1];
         memcpy(path, image + off, path_len);
         path[path_len] = '\0';
         off += path_len;
 
-        if (data_len > len - off) {
-            return -ZE_INVAL;
+        if (data_len > len - off ||
+            (type == ZDT_DIR && data_len != 0) || path[0] != '/') {
+            goto invalid_image;
         }
         const uint8_t *data = image + off;
         off += data_len;
-        if (type == ZDT_DIR && data_len != 0) {
-            return -ZE_INVAL;
-        }
-        if (path[0] != '/') {
-            return -ZE_INVAL;
-        }
 
-        int rc = add_path_at(base, path, type, data, data_len);
+        int rc = add_path_at(base, path, type, data, data_len, &created);
         if (rc != 0) {
+            vfs_rollback_nodes(created);
             return rc;
         }
     }
 
+    vfs_commit_nodes(created);
     kprintf("[vfs] mounted disk Zerofs at %s (%lu bytes image)\n",
             mountpoint, (uint64_t)len);
     return 0;
+
+invalid_image:
+    vfs_rollback_nodes(created);
+    return -ZE_INVAL;
 }
 
 /*

@@ -198,8 +198,10 @@ static int ata_rw_check(int drive, uint32_t lba, uint8_t count,
     if (dev == NULL || dev->atapi || count == 0) {
         return -1;
     }
-    if (dev->sectors != 0 && lba + (uint32_t)count > dev->sectors) {
-        return -1;              /* beyond end of medium */
+    uint64_t end = (uint64_t)lba + (uint64_t)count;
+    if (end > 0x10000000ULL ||
+        (dev->sectors != 0 && end > (uint64_t)dev->sectors)) {
+        return -1;              /* beyond LBA28 or end of medium */
     }
     *dev_out = dev;
     return 0;
@@ -208,7 +210,7 @@ static int ata_rw_check(int drive, uint32_t lba, uint8_t count,
 int ata_read_sectors(int drive, uint32_t lba, uint8_t count, void *buf)
 {
     struct ata_dev *dev;
-    if (ata_rw_check(drive, lba, count, &dev) != 0) {
+    if (buf == NULL || ata_rw_check(drive, lba, count, &dev) != 0) {
         return -1;
     }
     if (ata_wait_idle() != 0) {
@@ -238,7 +240,7 @@ int ata_read_sectors(int drive, uint32_t lba, uint8_t count, void *buf)
 int ata_write_sectors(int drive, uint32_t lba, uint8_t count, const void *buf)
 {
     struct ata_dev *dev;
-    if (ata_rw_check(drive, lba, count, &dev) != 0) {
+    if (buf == NULL || ata_rw_check(drive, lba, count, &dev) != 0) {
         return -1;
     }
     if (ata_wait_idle() != 0) {
@@ -295,13 +297,20 @@ int ata_get_partition(int drive, int idx, uint32_t *lba, uint32_t *sectors,
     if (type != NULL) {
         *type = e[4];
     }
+    uint32_t part_lba = (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+                        ((uint32_t)e[10] << 16) | ((uint32_t)e[11] << 24);
+    uint32_t part_sectors = (uint32_t)e[12] | ((uint32_t)e[13] << 8) |
+                            ((uint32_t)e[14] << 16) | ((uint32_t)e[15] << 24);
+    uint64_t part_end = (uint64_t)part_lba + part_sectors;
+    if (part_sectors == 0 || part_end > 0x10000000ULL ||
+        (dev->sectors != 0 && part_end > (uint64_t)dev->sectors)) {
+        return -1;
+    }
     if (lba != NULL) {
-        *lba = (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
-                ((uint32_t)e[10] << 16) | ((uint32_t)e[11] << 24);
+        *lba = part_lba;
     }
     if (sectors != NULL) {
-        *sectors = (uint32_t)e[12] | ((uint32_t)e[13] << 8) |
-                   ((uint32_t)e[14] << 16) | ((uint32_t)e[15] << 24);
+        *sectors = part_sectors;
     }
     return 0;
 }

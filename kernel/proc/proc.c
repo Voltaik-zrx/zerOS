@@ -43,6 +43,8 @@ struct task {
     int is_user;
     int exit_code;
     int quantum;
+    int wait_pid;
+    int orphaned;
     uint32_t wake_tick;
     uint64_t cr3;
     uint8_t *kstack_base;
@@ -53,6 +55,7 @@ struct task {
     uint64_t brk_cur;
     uint64_t mmap_next;
     struct file *fds[ZEROS_MAX_FDS];
+    uint32_t fd_flags[ZEROS_MAX_FDS];
     struct vfs_node *cwd;
     char name[16];
 };
@@ -391,6 +394,41 @@ static void task_launch(void)
     }
 }
 
+static void release_task_resources(struct task *t)
+{
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (t->fds[i] != NULL) {
+            file_put(t->fds[i]);
+            t->fds[i] = NULL;
+        }
+    }
+    if (t->kstack_base != NULL) {
+        kfree(t->kstack_base);
+        t->kstack_base = NULL;
+    }
+    if (t->cr3 != 0 && t->cr3 != vmm_kernel_pml4()) {
+        vmm_destroy_as(t->cr3);
+        t->cr3 = 0;
+    }
+}
+
+static void reap_orphan_zombies(void)
+{
+    struct task *reaper = &tasks[0];
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t == current || t->state != TASK_ZOMBIE || !t->orphaned) {
+            continue;
+        }
+        if (reaper->state == TASK_SLEEPING &&
+            (reaper->wait_pid == -1 || reaper->wait_pid == t->pid)) {
+            continue;
+        }
+        release_task_resources(t);
+        memset(t, 0, sizeof(*t));
+    }
+}
+
 static struct task *pick_next(struct task *prev)
 {
     int start = (int)(prev - tasks);
@@ -406,6 +444,7 @@ static struct task *pick_next(struct task *prev)
 static void schedule(void)
 {
     __asm__ volatile("cli" ::: "memory");
+    reap_orphan_zombies();
     struct task *prev = current;
     if (prev == NULL) {
         for (;;) {
@@ -439,6 +478,7 @@ static void schedule(void)
         }
         swtch(&prev->ctx, &next->ctx);
         /* Resumed later with current == prev and prev's page tables active. */
+        reap_orphan_zombies();
         return;
     }
 }
@@ -447,7 +487,8 @@ static void wake_parent(struct task *child)
 {
     struct task *parent = find_task(child->ppid);
     if (parent != NULL && parent->state == TASK_SLEEPING &&
-        parent->wake_tick == 0) {
+        parent->wake_tick == 0 &&
+        (parent->wait_pid == -1 || parent->wait_pid == child->pid)) {
         parent->state = TASK_RUNNABLE;
     }
 }
@@ -472,6 +513,7 @@ static void terminate_current(int code)
         if (tasks[i].state != TASK_UNUSED && tasks[i].pid != t->pid &&
             tasks[i].ppid == t->pid) {
             tasks[i].ppid = 0;
+            tasks[i].orphaned = 1;
         }
     }
     t->exit_code = code;
@@ -535,6 +577,7 @@ int proc_fork(struct regs *r)
     for (int i = 0; i < ZEROS_MAX_FDS; i++) {
         if (current->fds[i] != NULL) {
             child->fds[i] = current->fds[i];
+            child->fd_flags[i] = current->fd_flags[i];
             file_get(child->fds[i]);
         }
     }
@@ -588,6 +631,14 @@ int proc_exec(struct regs *r, const char *path,
     if (old_as != 0 && old_as != vmm_kernel_pml4()) {
         vmm_destroy_as(old_as);
     }
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (current->fds[i] != NULL &&
+            (current->fd_flags[i] & ZFD_CLOEXEC)) {
+            file_put(current->fds[i]);
+            current->fds[i] = NULL;
+            current->fd_flags[i] = 0;
+        }
+    }
     current->brk_start = brk;
     current->brk_cur = brk;
     current->mmap_next = ZEROS_USER_MMAP_BASE;
@@ -638,20 +689,7 @@ int proc_waitpid(int pid, int *status)
         if (child != NULL) {
             int cpid = child->pid;
             int code = child->exit_code;
-            for (int i = 0; i < ZEROS_MAX_FDS; i++) {
-                if (child->fds[i] != NULL) {
-                    file_put(child->fds[i]);
-                    child->fds[i] = NULL;
-                }
-            }
-            if (child->kstack_base != NULL) {
-                kfree(child->kstack_base);
-                child->kstack_base = NULL;
-            }
-            if (child->cr3 != 0 && child->cr3 != vmm_kernel_pml4()) {
-                vmm_destroy_as(child->cr3);
-                child->cr3 = 0;
-            }
+            release_task_resources(child);
             memset(child, 0, sizeof(*child));
             if (status != NULL) {
                 *status = code;
@@ -663,8 +701,10 @@ int proc_waitpid(int pid, int *status)
         }
         __asm__ volatile("cli" ::: "memory");
         current->wake_tick = 0;
+        current->wait_pid = pid;
         current->state = TASK_SLEEPING;
         schedule();
+        current->wait_pid = 0;
         __asm__ volatile("sti" ::: "memory");
     }
 }
@@ -686,15 +726,27 @@ void proc_yield(void)
     __asm__ volatile("sti" ::: "memory");
 }
 
-void proc_sleep(uint32_t ms)
+uint32_t proc_sleep_ms_to_ticks(uint32_t ms)
 {
     if (ms == 0) {
+        return 0;
+    }
+    uint64_t ticks = ((uint64_t)ms * TIMER_HZ + 999ULL) / 1000ULL;
+    if (ticks == 0) {
+        ticks = 1;
+    }
+    if (ticks > 0x7FFFFFFFULL) {
+        ticks = 0x7FFFFFFFULL;
+    }
+    return (uint32_t)ticks;
+}
+
+void proc_sleep(uint32_t ms)
+{
+    uint32_t wait_ticks = proc_sleep_ms_to_ticks(ms);
+    if (wait_ticks == 0) {
         proc_yield();
         return;
-    }
-    uint32_t wait_ticks = (ms * TIMER_HZ + 999u) / 1000u;
-    if (wait_ticks == 0) {
-        wait_ticks = 1;
     }
     __asm__ volatile("cli" ::: "memory");
     current->wake_tick = timer_ticks() + wait_ticks;
@@ -828,6 +880,7 @@ int proc_fd_install(struct file *f)
     for (int i = 0; i < ZEROS_MAX_FDS; i++) {
         if (current->fds[i] == NULL) {
             current->fds[i] = f;
+            current->fd_flags[i] = 0;
             return i;
         }
     }
@@ -842,7 +895,82 @@ int proc_fd_close(int fd)
     }
     file_put(current->fds[fd]);
     current->fds[fd] = NULL;
+    current->fd_flags[fd] = 0;
     return 0;
+}
+
+int proc_fd_dup(int fd, int minimum)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL) {
+        return -ZE_BADF;
+    }
+    if (minimum < 0 || minimum >= ZEROS_MAX_FDS) {
+        return -ZE_INVAL;
+    }
+    for (int i = minimum; i < ZEROS_MAX_FDS; i++) {
+        if (current->fds[i] == NULL) {
+            file_get(f);
+            current->fds[i] = f;
+            current->fd_flags[i] = 0;
+            return i;
+        }
+    }
+    return -ZE_MFILE;
+}
+
+int proc_fd_dup2(int oldfd, int newfd)
+{
+    struct file *f = proc_fd_get(oldfd);
+    if (f == NULL) {
+        return -ZE_BADF;
+    }
+    if (newfd < 0 || newfd >= ZEROS_MAX_FDS) {
+        return -ZE_BADF;
+    }
+    if (oldfd == newfd) {
+        return newfd;
+    }
+    if (current->fds[newfd] != NULL) {
+        file_put(current->fds[newfd]);
+    }
+    file_get(f);
+    current->fds[newfd] = f;
+    current->fd_flags[newfd] = 0;
+    return newfd;
+}
+
+int proc_fd_fcntl(int fd, int command, long argument)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL) {
+        return -ZE_BADF;
+    }
+    switch (command) {
+    case ZFC_DUPFD:
+        if (argument < 0 || argument >= ZEROS_MAX_FDS) {
+            return -ZE_INVAL;
+        }
+        return proc_fd_dup(fd, (int)argument);
+    case ZFC_GETFD:
+        return (int)current->fd_flags[fd];
+    case ZFC_SETFD:
+        if (argument & ~ZFD_CLOEXEC) {
+            return -ZE_INVAL;
+        }
+        current->fd_flags[fd] = (uint32_t)argument;
+        return 0;
+    case ZFC_GETFL:
+        return f->flags;
+    case ZFC_SETFL:
+        if (argument & ~ZO_APPEND) {
+            return -ZE_INVAL;
+        }
+        f->flags = (f->flags & ~ZO_APPEND) | (int)argument;
+        return 0;
+    default:
+        return -ZE_INVAL;
+    }
 }
 
 struct vfs_node *proc_cwd_node(void)

@@ -24,6 +24,9 @@
 #define SYS_GETDENTS 20
 #define SYS_CHDIR    21
 #define SYS_GETCWD   22
+#define SYS_DUP      23
+#define SYS_DUP2     24
+#define SYS_FCNTL    25
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
@@ -74,6 +77,14 @@
 #define ZO_CREAT    0x40
 #define ZO_TRUNC    0x200
 #define ZO_APPEND   0x400
+
+/* dup/fcntl descriptor operations. */
+#define ZFC_DUPFD    0
+#define ZFC_GETFD    1
+#define ZFC_SETFD    2
+#define ZFC_GETFL    3
+#define ZFC_SETFL    4
+#define ZFD_CLOEXEC  0x1
 
 /* lseek() whence. */
 #define ZSEEK_SET 0

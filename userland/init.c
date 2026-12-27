@@ -237,6 +237,55 @@ int main(void)
     close(fd);
     puts("init: fork shares file offsets ok\n");
 
+    fd = open("/etc/motd", ZO_RDONLY);
+    if (fd < 0 || fcntl(fd, ZFC_GETFD, 0) != 0 ||
+        fcntl(fd, ZFC_GETFL, 0) != ZO_RDONLY) {
+        fail("fcntl get flags");
+    }
+    int dupfd = dup(fd);
+    int dup2fd = dup2(fd, 10);
+    if (dupfd < 0 || dup2fd != 10 || dup2(fd, fd) != fd) {
+        fail("dup descriptors");
+    }
+    if (fcntl(fd, ZFC_SETFD, ZFD_CLOEXEC) != 0 ||
+        fcntl(fd, ZFC_GETFD, 0) != ZFD_CLOEXEC ||
+        fcntl(dupfd, ZFC_GETFD, 0) != 0) {
+        fail("fcntl descriptor flags");
+    }
+    if (read(fd, buf, 1) != 1 || buf[0] != 'W' ||
+        read(dupfd, buf, 1) != 1 || buf[0] != 'e' ||
+        read(dup2fd, buf, 1) != 1 || buf[0] != 'l') {
+        fail("dup shared open offset");
+    }
+    if (fcntl(fd, ZFC_DUPFD, 12) != 12 ||
+        fcntl(fd, ZFC_DUPFD, ZEROS_MAX_FDS) != -ZE_INVAL ||
+        dup2(fd, ZEROS_MAX_FDS) != -ZE_BADF ||
+        fcntl(fd, ZFC_SETFL, 0x10000) != -ZE_INVAL) {
+        fail("dup/fcntl bounds");
+    }
+    close(12);
+    close(10);
+    close(dupfd);
+    puts("init: dup/dup2/fcntl ok\n");
+
+    pid = fork();
+    if (pid < 0) {
+        fail("fork close-on-exec");
+    }
+    if (pid == 0) {
+        char *cloexec_argv[] = { "child", "cloexec", 0 };
+        if (execve("/bin/child", cloexec_argv) < 0) {
+            _exit(51);
+        }
+        _exit(52);
+    }
+    int cloexec_status = 0;
+    if (waitpid(pid, &cloexec_status) != pid || cloexec_status != 0) {
+        fail("close-on-exec behavior");
+    }
+    close(fd);
+    puts("init: close-on-exec ok\n");
+
     pid = fork();
     if (pid < 0) {
         fail("fork");
@@ -287,6 +336,25 @@ int main(void)
         fail("execve cat");
     }
     puts("init: execve argv + vfs cat ok\n");
+
+    pid = fork();
+    if (pid < 0) {
+        fail("fork execve max argv");
+    }
+    if (pid == 0) {
+        char *args[17];
+        for (int i = 0; i < 16; i++) {
+            args[i] = "x";
+        }
+        args[16] = 0;
+        (void)execve("/bin/child", args);
+        _exit(97);
+    }
+    st = 0;
+    if (waitpid(pid, &st) != pid || st != 7) {
+        fail("execve max argv");
+    }
+    puts("init: execve max argv ok\n");
 
     unsigned long t0 = ticks();
     sleep_ms(30);
@@ -360,6 +428,27 @@ int main(void)
         fail("kernel protection");
     }
     puts("init: kernel page protection ok\n");
+
+    int orphan_parent = fork();
+    if (orphan_parent < 0) {
+        fail("fork orphan parent");
+    }
+    if (orphan_parent == 0) {
+        int orphan_child = fork();
+        if (orphan_child < 0) {
+            _exit(31);
+        }
+        if (orphan_child == 0) {
+            sleep_ms(300);
+            _exit(0);
+        }
+        _exit(0);
+    }
+    st = 0;
+    if (waitpid(orphan_parent, &st) != orphan_parent || st != 0) {
+        fail("wait orphan parent");
+    }
+    puts("init: orphan child reparented for cleanup\n");
 
     puts("init: ALL TESTS PASSED\n");
     return 0;

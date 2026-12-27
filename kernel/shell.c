@@ -61,6 +61,23 @@ static int check_pattern(const uint8_t *p, size_t n, uint8_t value)
 static void cmd_memtest(void)
 {
     struct kheap_stats before = kheap_get_stats();
+    struct pmm_stats pmm_before = pmm_get_stats();
+    uint64_t page = pmm_alloc_page();
+    if (page == 0) {
+        kprintf("memtest: FAIL (PMM allocation)\n");
+        return;
+    }
+    pmm_free_page(page);
+    pmm_free_page(page); /* duplicate free must not change the free count */
+    pmm_free_page(0);    /* page zero is reserved, not an allocation */
+    uint64_t kernel_page =
+        (uint64_t)(uintptr_t)_kernel_start & ~(PMM_PAGE_SIZE - 1);
+    pmm_free_page(kernel_page);
+    struct pmm_stats pmm_after = pmm_get_stats();
+    if (pmm_after.free_pages != pmm_before.free_pages) {
+        kprintf("memtest: FAIL (PMM free accepted reserved or duplicate page)\n");
+        return;
+    }
     uint8_t *a = kmalloc(32);
     uint8_t *b = kmalloc(4096);
     uint8_t *c = kmalloc(100);
@@ -166,6 +183,8 @@ static void cmd_help(void)
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
     kprintf("  vmmtest         run dynamic page-table self-test\n");
+    kprintf("  zerofstest      test atomic Zerofs mount rollback\n");
+    kprintf("  proctest        test process timing boundaries\n");
     kprintf("  disk            list ATA disks and MBR partitions\n");
     kprintf("  disktest        ATA PIO write/read/flush self-test\n");
     kprintf("  init            run /bin/init userland self-test\n");
@@ -195,6 +214,70 @@ static void cmd_help(void)
 }
 
 #define VMM_TEST_BASE 0xFFFFE00010000000ULL
+
+static void test_put_le32(uint8_t *p, uint32_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
+}
+
+static void cmd_proctest(void)
+{
+    uint32_t max = proc_sleep_ms_to_ticks(0xFFFFFFFFu);
+    if (proc_sleep_ms_to_ticks(0) != 0 ||
+        proc_sleep_ms_to_ticks(1) != 1 ||
+        proc_sleep_ms_to_ticks(1000) != TIMER_HZ ||
+        max != 429496730u) {
+        kprintf("proctest: FAIL (sleep duration conversion)\n");
+        return;
+    }
+    kprintf("proctest: PASS (sleep conversion widened and bounded)\n");
+}
+
+static void cmd_zerofstest(void)
+{
+    static const char mountpoint[] = "/__zerofs_txn_test";
+    uint8_t image[16 + 12 + 4 + 1 + 12 + 4];
+    memset(image, 0, sizeof(image));
+    memcpy(image, "ZEROFS1\0", 8);
+    test_put_le32(image + 8, 1);
+    test_put_le32(image + 12, 2);
+
+    size_t off = 16;
+    test_put_le32(image + off, ZDT_FILE);
+    test_put_le32(image + off + 4, 4);
+    test_put_le32(image + off + 8, 1);
+    off += 12;
+    memcpy(image + off, "/one", 4);
+    off += 4;
+    image[off++] = 'x';
+
+    /* A valid first file followed by a truncated second entry must roll back
+     * both the first file and any mountpoint directory created for the image. */
+    test_put_le32(image + off, ZDT_FILE);
+    test_put_le32(image + off + 4, 4);
+    test_put_le32(image + off + 8, 2);
+    off += 12;
+    memcpy(image + off, "/two", 4);
+    off += 4;
+
+    struct kheap_stats before = kheap_get_stats();
+    struct vfs_node *node = NULL;
+    int rc = zerofs_mount_image(image, off, mountpoint);
+    int lookup_rc = vfs_lookup(vfs_root(), mountpoint, &node);
+    struct kheap_stats after = kheap_get_stats();
+    if (rc != -ZE_INVAL || lookup_rc != -ZE_NOENT ||
+        after.used_bytes != before.used_bytes ||
+        after.total_blocks != before.total_blocks) {
+        kprintf("zerofstest: FAIL (mount=%d lookup=%d heap=%lu/%lu blocks=%u/%u)\n",
+                rc, lookup_rc, before.used_bytes, after.used_bytes,
+                before.total_blocks, after.total_blocks);
+        return;
+    }
+    kprintf("zerofstest: PASS (truncated mount rolled back without heap leak)\n");
+}
 
 static void cmd_vmmtest(void)
 {
@@ -302,8 +385,16 @@ static void cmd_vmmtest(void)
     }
 
     if (ok) {
-        stage = 8; /* range map across three pages */
-        if (vmm_map_range(base, run, 3, VMM_KERNEL_RW) != VMM_OK) {
+        stage = 8; /* reject wrapping and non-canonical ranges before mapping */
+        if (vmm_map_range(0xFFFFFFFFFFFFF000ULL, run, 2, VMM_KERNEL_RW) !=
+                VMM_ERR_INVALID ||
+            vmm_map_range(0x00007FFFFFFFF000ULL, run, 2, VMM_KERNEL_RW) !=
+                VMM_ERR_INVALID ||
+            vmm_map_range(base, VMM_ADDR_MASK, 2, VMM_KERNEL_RW) !=
+                VMM_ERR_INVALID ||
+            vmm_lookup(0xFFFFFFFFFFFFF000ULL, NULL, NULL) != VMM_ERR_UNMAPPED ||
+            vmm_lookup(0x00007FFFFFFFF000ULL, NULL, NULL) != VMM_ERR_UNMAPPED ||
+            vmm_map_range(base, run, 3, VMM_KERNEL_RW) != VMM_OK) {
             ok = 0;
         }
         for (uint32_t i = 0; ok && i < 3; i++) {
@@ -711,6 +802,14 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "vmmtest") == 0) {
         cmd_vmmtest();
+        return 0;
+    }
+    if (strcmp(cmd, "zerofstest") == 0) {
+        cmd_zerofstest();
+        return 0;
+    }
+    if (strcmp(cmd, "proctest") == 0) {
+        cmd_proctest();
         return 0;
     }
     if (strcmp(cmd, "disk") == 0) {
@@ -1157,7 +1256,7 @@ static const char *const g_completion_commands[] = {
     "local", "eval", "source", ".", "cd", "pwd", "mkdir", "rmdir", "rm",
     "touch", "cp", "mv", "cat", "ls", "wc", "tr", "grep", "head", "tail", "sort", "uniq",
     "help", "info", "mem",
-    "memtest", "vmmtest", "disk", "disktest", "init", "sh", "run", "ps",
+    "memtest", "vmmtest", "zerofstest", "proctest", "disk", "disktest", "init", "sh", "run", "ps",
     "uptime", "clear", "version", "reboot", "halt", NULL
 };
 

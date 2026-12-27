@@ -531,9 +531,18 @@ int vmm_map_range_as(uint64_t pml4_phys, uint64_t virt, uint64_t phys,
     if (pages == 0) {
         return VMM_OK;
     }
+    uint64_t last_index = (uint64_t)pages - 1;
+    if (!is_canonical(virt) || (virt & (VMM_PAGE_SIZE - 1)) != 0 ||
+        (phys & (VMM_PAGE_SIZE - 1)) != 0 || (phys & ~VMM_ADDR_MASK) != 0 ||
+        last_index > (~0ULL - virt) / VMM_PAGE_SIZE ||
+        last_index > (VMM_ADDR_MASK - phys) / VMM_PAGE_SIZE ||
+        !is_canonical(virt + last_index * VMM_PAGE_SIZE) ||
+        ((virt ^ (virt + last_index * VMM_PAGE_SIZE)) & (1ULL << 47))) {
+        return VMM_ERR_INVALID;
+    }
     for (size_t i = 0; i < pages; i++) {
-        uint64_t v = virt + i * VMM_PAGE_SIZE;
-        uint64_t p = phys + i * VMM_PAGE_SIZE;
+        uint64_t v = virt + (uint64_t)i * VMM_PAGE_SIZE;
+        uint64_t p = phys + (uint64_t)i * VMM_PAGE_SIZE;
         int rc = vmm_map_as(pml4_phys, v, p, flags);
         if (rc != VMM_OK) {
             for (size_t j = 0; j < i; j++) {
@@ -547,8 +556,19 @@ int vmm_map_range_as(uint64_t pml4_phys, uint64_t virt, uint64_t phys,
 
 int vmm_unmap_range_as(uint64_t pml4_phys, uint64_t virt, size_t pages)
 {
+    if (pages == 0) {
+        return VMM_OK;
+    }
+    uint64_t last_index = (uint64_t)pages - 1;
+    if (!is_canonical(virt) || (virt & (VMM_PAGE_SIZE - 1)) != 0 ||
+        last_index > (~0ULL - virt) / VMM_PAGE_SIZE ||
+        !is_canonical(virt + last_index * VMM_PAGE_SIZE) ||
+        ((virt ^ (virt + last_index * VMM_PAGE_SIZE)) & (1ULL << 47))) {
+        return VMM_ERR_INVALID;
+    }
     for (size_t i = 0; i < pages; i++) {
-        int rc = vmm_unmap_as(pml4_phys, virt + i * VMM_PAGE_SIZE);
+        int rc = vmm_unmap_as(pml4_phys,
+                              virt + (uint64_t)i * VMM_PAGE_SIZE);
         if (rc != VMM_OK) {
             return rc;
         }

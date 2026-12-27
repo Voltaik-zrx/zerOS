@@ -20,6 +20,7 @@ struct vfs_node {
     struct vfs_node *parent;
     struct vfs_node *children;
     struct vfs_node *next;
+    struct vfs_node *txn_next; /* temporary link for atomic VFS mutations */
 };
 
 void vfs_init(void);
@@ -33,6 +34,12 @@ struct vfs_node *vfs_root(void);
 struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
                               uint32_t type, const uint8_t *data,
                               uint64_t size, uint32_t writable);
+struct vfs_node *vfs_add_node_tracked(struct vfs_node *dir, const char *name,
+                                      uint32_t type, const uint8_t *data,
+                                      uint64_t size, uint32_t writable,
+                                      struct vfs_node **created);
+void vfs_commit_nodes(struct vfs_node *created);
+void vfs_rollback_nodes(struct vfs_node *created);
 int vfs_lookup(struct vfs_node *base, const char *path, struct vfs_node **out);
 int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf, size_t len);
 long vfs_build_path(struct vfs_node *node, char *buf, size_t cap);

@@ -23,6 +23,7 @@ int proc_getpid(void);
 int proc_getppid(void);
 void proc_yield(void);
 void proc_sleep(uint32_t ms);
+uint32_t proc_sleep_ms_to_ticks(uint32_t ms);
 int64_t proc_brk(int64_t addr);
 int64_t proc_mmap(uint64_t addr, uint64_t len, int prot, int flags);
 int64_t proc_munmap(uint64_t addr, uint64_t len);
@@ -32,6 +33,9 @@ void proc_list(void);
 struct file *proc_fd_get(int fd);
 int proc_fd_install(struct file *f);   /* takes ownership of one reference */
 int proc_fd_close(int fd);
+int proc_fd_dup(int fd, int minimum);
+int proc_fd_dup2(int oldfd, int newfd);
+int proc_fd_fcntl(int fd, int command, long argument);
 struct vfs_node *proc_cwd_node(void);
 int proc_chdir_node(struct vfs_node *node);
 

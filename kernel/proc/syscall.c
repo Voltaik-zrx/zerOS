@@ -432,9 +432,6 @@ static int copy_exec_argv(uint64_t uargv, const char *path,
     int argc = 0;
     if (uargv != 0) {
         for (;;) {
-            if (argc >= EXEC_ARG_MAX) {
-                return -ZE_2BIG;
-            }
             uint64_t up = 0;
             if (copy_from_user(&up, uargv + (uint64_t)argc * sizeof(uint64_t),
                                sizeof(up)) != 0) {
@@ -442,6 +439,9 @@ static int copy_exec_argv(uint64_t uargv, const char *path,
             }
             if (up == 0) {
                 break;
+            }
+            if (argc >= EXEC_ARG_MAX) {
+                return -ZE_2BIG;
             }
             if (copy_user_string(storage[argc], up, EXEC_ARG_LEN) != 0) {
                 return -ZE_FAULT;
@@ -583,6 +583,22 @@ void syscall_dispatch(struct regs *r)
     }
     case SYS_GETCWD:
         ret = sys_getcwd(a1, (size_t)a2);
+        break;
+    case SYS_DUP:
+        ret = a1 >= ZEROS_MAX_FDS ? -ZE_BADF : proc_fd_dup((int)a1, 0);
+        break;
+    case SYS_DUP2:
+        ret = (a1 >= ZEROS_MAX_FDS || a2 >= ZEROS_MAX_FDS)
+            ? -ZE_BADF : proc_fd_dup2((int)a1, (int)a2);
+        break;
+    case SYS_FCNTL:
+        if (a1 >= ZEROS_MAX_FDS) {
+            ret = -ZE_BADF;
+        } else if (a2 > 0x7FFFFFFFULL) {
+            ret = -ZE_INVAL;
+        } else {
+            ret = proc_fd_fcntl((int)a1, (int)a2, (long)a3);
+        }
         break;
     default:
         (void)a5;

@@ -1189,6 +1189,373 @@ int zb_touch(struct zbash *sh, const char *name)
     return ZB_FS_OK;
 }
 
+static const char *path_base_name(const char *path)
+{
+    const char *base = path;
+    for (const char *p = path; *p != '\0'; p++) {
+        if (*p == '/') {
+            base = p + 1;
+        }
+    }
+    return base;
+}
+
+static int path_join_dir(const char *dir, const char *base, char *out,
+                         size_t cap)
+{
+    size_t dl = strlen(dir);
+    size_t bl = strlen(base);
+    if (dl == 0 || bl == 0) {
+        return -1;
+    }
+    if (strcmp(dir, "/") == 0) {
+        if (1 + bl + 1 > cap) {
+            return -1;
+        }
+        out[0] = '/';
+        memcpy(out + 1, base, bl + 1);
+        return 0;
+    }
+    if (dl + 1 + bl + 1 > cap) {
+        return -1;
+    }
+    memcpy(out, dir, dl);
+    out[dl] = '/';
+    memcpy(out + dl + 1, base, bl + 1);
+    return 0;
+}
+
+/* True when path is dir itself or lives beneath it. */
+static int path_is_within(const char *path, const char *dir)
+{
+    if (strcmp(path, dir) == 0) {
+        return 1;
+    }
+    if (strcmp(dir, "/") == 0) {
+        return path[0] == '/' && path[1] != '\0';
+    }
+    size_t n = strlen(dir);
+    return strncmp(path, dir, n) == 0 && path[n] == '/';
+}
+
+static int cp_dir_recursive(struct zbash *sh, const char *spath,
+                            const char *target);
+
+int zb_cp(struct zbash *sh, const char *src, const char *dst, int recursive)
+{
+    if (src == NULL || dst == NULL || src[0] == '\0' || dst[0] == '\0') {
+        return ZB_FS_ERR_INVAL;
+    }
+    char spath[ZEROS_PATH_MAX];
+    char dpath[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, src, spath, sizeof(spath)) != 0 ||
+        zb_path_resolve(sh, dst, dpath, sizeof(dpath)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind skind = zb_path_kind_abs(sh, spath);
+    if (skind == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    int sdir = (skind == ZB_PATH_RAM_DIR || skind == ZB_PATH_VFS_DIR);
+    if (sdir && !recursive) {
+        return ZB_FS_ERR_NEED_R;
+    }
+    if (strcmp(spath, "/") == 0) {
+        /* Copying the root over itself or into its own tree is not useful. */
+        return ZB_FS_ERR_SAME;
+    }
+
+    char target[ZEROS_PATH_MAX];
+    enum zb_path_kind dkind = zb_path_kind_abs(sh, dpath);
+    if (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR) {
+        if (path_join_dir(dpath, path_base_name(spath), target,
+                          sizeof(target)) != 0) {
+            return ZB_FS_ERR_INVAL;
+        }
+    } else {
+        memcpy(target, dpath, strlen(dpath) + 1);
+    }
+    if (strcmp(spath, target) == 0) {
+        return ZB_FS_ERR_SAME;
+    }
+
+    enum zb_path_kind tkind = zb_path_kind_abs(sh, target);
+    if (!sdir) {
+        if (tkind == ZB_PATH_RAM_DIR || tkind == ZB_PATH_VFS_DIR) {
+            return ZB_FS_ERR_ISDIR;
+        }
+        char *data = NULL;
+        size_t len = 0;
+        int is_dir = 0;
+        int rrc = zb_input_read(sh, spath, &data, &len, &is_dir);
+        if (rrc != 0) {
+            if (rrc == -2) {
+                return ZB_FS_ERR_ISDIR;
+            }
+            return ZB_FS_ERR_NOTFOUND;
+        }
+        struct zb_ramfile *out = NULL;
+        int rc = zb_file_open(sh, target, 1, &out);
+        if (rc != ZB_FS_OK) {
+            kfree(data);
+            return rc;
+        }
+        if (zb_file_append(out, data, len) != 0) {
+            kfree(data);
+            return ZB_FS_ERR_NOMEM;
+        }
+        kfree(data);
+        return ZB_FS_OK;
+    }
+
+    if (tkind == ZB_PATH_RAM_FILE || tkind == ZB_PATH_VFS_FILE) {
+        return ZB_FS_ERR_NOTDIR;
+    }
+    if (path_is_within(target, spath)) {
+        return ZB_FS_ERR_INVAL;
+    }
+    if (tkind == ZB_PATH_NONE) {
+        int mk = zb_mkdir(sh, target, 0);
+        if (mk != ZB_FS_OK) {
+            return mk;
+        }
+    }
+    return cp_dir_recursive(sh, spath, target);
+}
+
+static int cp_dir_recursive(struct zbash *sh, const char *spath,
+                            const char *target)
+{
+    struct vfs_node *snode = NULL;
+    int svfs = vfs_lookup(vfs_root(), spath, &snode) == 0 && snode != NULL &&
+               snode->type == ZDT_DIR;
+    if (svfs) {
+        for (struct vfs_node *c = snode->children; c != NULL; c = c->next) {
+            char child[ZEROS_PATH_MAX];
+            if (path_join_dir(spath, c->name, child, sizeof(child)) != 0) {
+                return ZB_FS_ERR_INVAL;
+            }
+            int rc = zb_cp(sh, child, target, 1);
+            if (rc != ZB_FS_OK) {
+                return rc;
+            }
+        }
+    }
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (!path_is_direct_child(f->name, spath)) {
+            continue;
+        }
+        char child[ZEROS_PATH_MAX];
+        size_t n = strlen(f->name);
+        if (n + 1 > sizeof(child)) {
+            return ZB_FS_ERR_INVAL;
+        }
+        memcpy(child, f->name, n + 1);
+        int rc = zb_cp(sh, child, target, 1);
+        if (rc != ZB_FS_OK) {
+            return rc;
+        }
+    }
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        if (!path_is_direct_child(d->name, spath)) {
+            continue;
+        }
+        char child[ZEROS_PATH_MAX];
+        size_t n = strlen(d->name);
+        if (n + 1 > sizeof(child)) {
+            return ZB_FS_ERR_INVAL;
+        }
+        memcpy(child, d->name, n + 1);
+        int rc = zb_cp(sh, child, target, 1);
+        if (rc != ZB_FS_OK) {
+            return rc;
+        }
+    }
+    return ZB_FS_OK;
+}
+
+struct rename_link {
+    char **slot;
+    char *newname;
+    struct rename_link *next;
+};
+
+static int path_reprefix(const char *oldp, const char *newp,
+                         const char *name, char *out, size_t cap)
+{
+    size_t ol = strlen(oldp);
+    size_t nl = strlen(newp);
+    if (strcmp(name, oldp) == 0) {
+        if (nl + 1 > cap) {
+            return -1;
+        }
+        memcpy(out, newp, nl + 1);
+        return 0;
+    }
+    if (strncmp(name, oldp, ol) == 0 && name[ol] == '/') {
+        size_t rest = strlen(name + ol);
+        if (nl + rest + 1 > cap) {
+            return -1;
+        }
+        memcpy(out, newp, nl);
+        memcpy(out + nl, name + ol, rest + 1);
+        return 0;
+    }
+    return 1;
+}
+
+static int rename_add(char **slot, const char *oldp, const char *newp,
+                      struct rename_link **head)
+{
+    char buf[ZEROS_PATH_MAX];
+    int rc = path_reprefix(oldp, newp, *slot, buf, sizeof(buf));
+    if (rc == 1) {
+        return 0;
+    }
+    if (rc != 0) {
+        return -1;
+    }
+    struct rename_link *n = (struct rename_link *)kmalloc(sizeof(*n));
+    if (n == NULL) {
+        return -2;
+    }
+    n->newname = zb_strdup(buf);
+    if (n->newname == NULL) {
+        kfree(n);
+        return -2;
+    }
+    n->slot = slot;
+    n->next = *head;
+    *head = n;
+    return 0;
+}
+
+static void rename_links_free(struct rename_link *n)
+{
+    while (n != NULL) {
+        struct rename_link *next = n->next;
+        kfree(n->newname);
+        kfree(n);
+        n = next;
+    }
+}
+
+static int ram_rename_prefix(struct zbash *sh, const char *oldp,
+                             const char *newp)
+{
+    struct rename_link *links = NULL;
+    int err = ZB_FS_OK;
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        int rc = rename_add(&d->name, oldp, newp, &links);
+        if (rc != 0) {
+            err = rc == -1 ? ZB_FS_ERR_INVAL : ZB_FS_ERR_NOMEM;
+            break;
+        }
+    }
+    for (struct zb_ramfile *f = sh->files; f != NULL && err == ZB_FS_OK;
+         f = f->next) {
+        int rc = rename_add(&f->name, oldp, newp, &links);
+        if (rc != 0) {
+            err = rc == -1 ? ZB_FS_ERR_INVAL : ZB_FS_ERR_NOMEM;
+            break;
+        }
+    }
+    if (err != ZB_FS_OK) {
+        rename_links_free(links);
+        return err;
+    }
+    while (links != NULL) {
+        struct rename_link *n = links;
+        links = n->next;
+        kfree(*n->slot);
+        *n->slot = n->newname;
+        kfree(n);
+    }
+    return ZB_FS_OK;
+}
+
+int zb_mv(struct zbash *sh, const char *src, const char *dst)
+{
+    if (src == NULL || dst == NULL || src[0] == '\0' || dst[0] == '\0') {
+        return ZB_FS_ERR_INVAL;
+    }
+    char spath[ZEROS_PATH_MAX];
+    char dpath[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, src, spath, sizeof(spath)) != 0 ||
+        zb_path_resolve(sh, dst, dpath, sizeof(dpath)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind skind = zb_path_kind_abs(sh, spath);
+    if (skind == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (skind == ZB_PATH_VFS_FILE || skind == ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_ROFS;
+    }
+    if (strcmp(spath, "/") == 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+
+    char target[ZEROS_PATH_MAX];
+    enum zb_path_kind dkind = zb_path_kind_abs(sh, dpath);
+    if (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR) {
+        if (path_join_dir(dpath, path_base_name(spath), target,
+                          sizeof(target)) != 0) {
+            return ZB_FS_ERR_INVAL;
+        }
+    } else {
+        memcpy(target, dpath, strlen(dpath) + 1);
+    }
+    if (strcmp(spath, target) == 0) {
+        return ZB_FS_ERR_SAME;
+    }
+
+    char parent[ZEROS_PATH_MAX];
+    if (path_split_parent(target, parent, sizeof(parent), NULL) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind pk = zb_path_kind_abs(sh, parent);
+    if (pk == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (pk != ZB_PATH_RAM_DIR && pk != ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_NOTDIR;
+    }
+
+    enum zb_path_kind tkind = zb_path_kind_abs(sh, target);
+    if (skind == ZB_PATH_RAM_FILE) {
+        if (tkind == ZB_PATH_RAM_DIR || tkind == ZB_PATH_VFS_DIR) {
+            return ZB_FS_ERR_ISDIR;
+        }
+        if (tkind == ZB_PATH_RAM_FILE) {
+            struct zb_ramfile *victim = file_find_abs(sh, target);
+            if (victim != NULL) {
+                ramfile_unlink(sh, victim);
+            }
+        }
+        struct zb_ramfile *f = file_find_abs(sh, spath);
+        if (f == NULL) {
+            return ZB_FS_ERR_NOTFOUND;
+        }
+        char *newname = zb_strdup(target);
+        if (newname == NULL) {
+            return ZB_FS_ERR_NOMEM;
+        }
+        kfree(f->name);
+        f->name = newname;
+        return ZB_FS_OK;
+    }
+
+    /* RAM directory. */
+    if (path_is_within(target, spath)) {
+        return ZB_FS_ERR_INVAL;
+    }
+    if (tkind != ZB_PATH_NONE) {
+        return ZB_FS_ERR_EXISTS;
+    }
+    return ram_rename_prefix(sh, spath, target);
+}
+
 int zb_file_putc(struct zb_ramfile *f, char c)
 {
     if (f->len + 2 > f->cap) {

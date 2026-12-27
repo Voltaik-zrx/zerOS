@@ -997,6 +997,8 @@ static const char *fs_error_text(int rc)
     case ZB_FS_ERR_NOTEMPTY: return "Directory not empty";
     case ZB_FS_ERR_ROFS: return "Read-only file system";
     case ZB_FS_ERR_NOMEM: return "out of memory";
+    case ZB_FS_ERR_NEED_R: return "omitting directory";
+    case ZB_FS_ERR_SAME: return "are the same file";
     default: return "Invalid argument";
     }
 }
@@ -1136,6 +1138,141 @@ static int b_touch(struct zbash *sh, int argc, char **argv)
     return status;
 }
 
+static int b_cp(struct zbash *sh, int argc, char **argv)
+{
+    int recursive = 0;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j] != '\0'; j++) {
+            char c = argv[i][j];
+            if (c == 'r' || c == 'R') {
+                recursive = 1;
+            } else {
+                console_puts("cp: invalid option: -");
+                console_putc(c);
+                console_putc('\n');
+                return 1;
+            }
+        }
+        i++;
+    }
+    if (argc - i < 2) {
+        console_puts("cp: missing destination file operand\n");
+        return 1;
+    }
+    const char *dst = argv[argc - 1];
+    char dpath[ZEROS_PATH_MAX];
+    int dst_ok = zb_path_resolve(sh, dst, dpath, sizeof(dpath)) == 0;
+    enum zb_path_kind dkind = dst_ok ? zb_path_kind_abs(sh, dpath)
+                                     : ZB_PATH_NONE;
+    int dst_is_dir = (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR);
+    int nsrc = argc - i - 1;
+    if (nsrc > 1 && !dst_is_dir) {
+        console_puts("cp: target '");
+        console_puts(dst);
+        console_puts("' is not a directory\n");
+        return 1;
+    }
+    int status = 0;
+    for (int k = i; k < argc - 1; k++) {
+        const char *src = argv[k];
+        int rc = zb_cp(sh, src, dst, recursive);
+        if (rc == ZB_FS_OK) {
+            continue;
+        }
+        status = 1;
+        if (rc == ZB_FS_ERR_NOTFOUND) {
+            console_puts("cp: cannot stat '");
+            console_puts(src);
+            console_puts("': No such file or directory\n");
+        } else if (rc == ZB_FS_ERR_NEED_R) {
+            console_puts("cp: -r not specified; omitting directory '");
+            console_puts(src);
+            console_puts("'\n");
+        } else if (rc == ZB_FS_ERR_SAME) {
+            console_puts("cp: '");
+            console_puts(src);
+            console_puts("' and '");
+            console_puts(dst);
+            console_puts("' are the same file\n");
+        } else {
+            console_puts("cp: cannot copy '");
+            console_puts(src);
+            console_puts("' to '");
+            console_puts(dst);
+            console_puts("': ");
+            console_puts(fs_error_text(rc));
+            console_putc('\n');
+        }
+    }
+    return status;
+}
+
+static int b_mv(struct zbash *sh, int argc, char **argv)
+{
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        console_puts("mv: invalid option: -");
+        console_putc(argv[i][1]);
+        console_putc('\n');
+        return 1;
+    }
+    if (argc - i < 2) {
+        console_puts("mv: missing destination file operand\n");
+        return 1;
+    }
+    const char *dst = argv[argc - 1];
+    char dpath[ZEROS_PATH_MAX];
+    int dst_ok = zb_path_resolve(sh, dst, dpath, sizeof(dpath)) == 0;
+    enum zb_path_kind dkind = dst_ok ? zb_path_kind_abs(sh, dpath)
+                                     : ZB_PATH_NONE;
+    int dst_is_dir = (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR);
+    int nsrc = argc - i - 1;
+    if (nsrc > 1 && !dst_is_dir) {
+        console_puts("mv: target '");
+        console_puts(dst);
+        console_puts("' is not a directory\n");
+        return 1;
+    }
+    int status = 0;
+    for (int k = i; k < argc - 1; k++) {
+        const char *src = argv[k];
+        int rc = zb_mv(sh, src, dst);
+        if (rc == ZB_FS_OK) {
+            continue;
+        }
+        status = 1;
+        if (rc == ZB_FS_ERR_NOTFOUND) {
+            console_puts("mv: cannot stat '");
+            console_puts(src);
+            console_puts("': No such file or directory\n");
+        } else if (rc == ZB_FS_ERR_SAME) {
+            console_puts("mv: '");
+            console_puts(src);
+            console_puts("' and '");
+            console_puts(dst);
+            console_puts("' are the same file\n");
+        } else {
+            console_puts("mv: cannot move '");
+            console_puts(src);
+            console_puts("' to '");
+            console_puts(dst);
+            console_puts("': ");
+            console_puts(fs_error_text(rc));
+            console_putc('\n');
+        }
+    }
+    return status;
+}
+
 /* ------------------------------------------------------------------ */
 /* dispatcher                                                         */
 /* ------------------------------------------------------------------ */
@@ -1218,6 +1355,12 @@ int zb_run_builtin(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
     if (strcmp(cmd, "touch") == 0) {
         return b_touch(sh, argc, argv);
+    }
+    if (strcmp(cmd, "cp") == 0) {
+        return b_cp(sh, argc, argv);
+    }
+    if (strcmp(cmd, "mv") == 0) {
+        return b_mv(sh, argc, argv);
     }
 
     int util = zb_run_util(sh, ctx, argc, argv);

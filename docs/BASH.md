@@ -59,6 +59,8 @@
 - `pwd` — geçerli dizini yazar (`-L`/`-P` kabul edilir).
 - `ls [-l] [-a] [-1] [-F] [yol...]` — VFS dizin çocukları ile o dizin altındaki doğrudan RAM dosya/dizinlerini birleştirip sıralar; argümansız `.` dizinini listeler; birden çok argümanda dizin başlığı basar. `-l` boyut/tür, `-a` `.`/`..`, `-F` dizinlere `/` ekler. RAM dizinleri VFS ile aynı ad alanını paylaşır ve VFS girdilerini gölgeleyemez.
 - `mkdir [-p] dizin...`, `rmdir dizin...`, `rm [-r|-R] [-f] dosya...`, `touch dosya...` — RAM katmanında dizin/dosya oluşturur, siler, boş dosya açar. `-p` eksik ara dizinleri yaratır (`mkdir -p a/b/c`); `rmdir` yalnız boş RAM dizinini siler; `rm -r` RAM ağacını siler; var olan adlarda `mkdir`/`touch` hata verir, VFS dizin/dosyaları salt okunur olduğundan `rm`/`rmdir`/`touch` onlara dokunamaz.
+- `cp [-r|-R] kaynak... hedef` — dosyaları RAM katmanına kopyalar (kaynak RAM veya salt okunur VFS dosyası olabilir); hedef var olan bir dizinse kaynak taban adıyla içine kopyalanır. `-r`/`-R` dizinleri (VFS ağaçları dahil) özyinelemeli kopyalar, hedef dizinle birleştirir; hedef kaynağın kendisi veya altındaysa hata verir.
+- `mv kaynak... hedef` — yalnız RAM dosya/dizinlerini yeniden adlandırır veya var olan bir hedef dizinin içine taşır; VFS girdileri salt okunur olduğundan taşınamaz (`Read-only file system`). Dosya hedefteki RAM dosyasını değiştirebilir, VFS dosyasının üzerine RAM örtüsü olarak yerleşebilir; dizin hedef alınmışsa hedef boş olmalıdır ve dizin kendi alt ağacına taşınamaz.
 - `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
 - Yardımcılar: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `ls`.
 
@@ -79,7 +81,7 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 ## Desteklenmeyenler / sınırlar
 
 - Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
-- Yazma için gerçek/kalıcı dosya sistemi yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch` yalnız oturumluk RAM katmanına yazar; RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur. VFS salt okunurdur (kök initramfs ve `/disk`); `mv`, `cp`, sembolik bağlantılar yoktur. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
+- Yazma için gerçek/kalıcı dosya sistemi yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch`, `cp` ve `mv` yalnız oturumluk RAM katmanına yazar; RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur. VFS salt okunurdur (kök initramfs ve `/disk`), içindeki dosyalar yalnız RAM'e kopyalanabilir; sembolik/sert bağlantı, izin ve zaman damgası korunumu yoktur. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
 - Globbing, `select`, diziler, `[[ ]]`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
 - `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
@@ -92,22 +94,22 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 ```
 kernel/include/zerox/zbash.h   genel API (create/destroy/eval/status/callback)
 kernel/zbash/zb_internal.h     arena, tampon, alan listesi, durum, AST, prototipler
-kernel/zbash/zb_util.c         arena, zb_buf, zb_fields, değişken/fonksiyon/RAM dosya,
-                               cwd'ye göre yol çözümleme, konum parametreleri, konsol yakalama
+kernel/zbash/zb_util.c         arena, zb_buf, zb_fields, değişken/fonksiyon/RAM dosya/dizin,
+                               cp/mv, cwd'ye göre yol çözümleme, konum parametreleri, konsol yakalama
 kernel/zbash/zb_pat.c          Bash desen eşleme (* ? [...] \), case ve ${x#...} için
 kernel/zbash/zb_parse.c        sözcüksel çözümleyici + özyinelemeli iniş ayrıştırıcı
 kernel/zbash/zb_expand.c       tırnak/genişletme, aritmetik, komut ikamesi, sözcük bölme
 kernel/zbash/zb_exec.c         AST yürütme, borular, alt kabuklar, fonksiyon çağrısı
-kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, cd, pwd, ...)
+kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, cd, pwd, mkdir, rm, cp, mv, ...)
 kernel/zbash/zb_utilcmds.c     yardımcılar (cat, ls, wc, tr, grep, head) + tamamlama
 kernel/shell.c                 satır düzenleyici, geçmiş, sekme tamamlama, çekirdek komutları
 kernel/arch/x86_64/keyboard.c  PS/2 scancode → ASCII/ANSI/Ctrl çevirisi
 ```
 
-Ayrıca `zb_util.c` RAM dosya/dizinlerini VFS üzerine bir önbellek/katman olarak sunar: yazma ve `mkdir`/`rm`/`touch` RAM katmanına gider, okuma önce RAM'e, yoksa salt okunur Zerofs/disk VFS'ine bakar; VFS dizinleri ve dosyaları RAM tarafından gölgelenemez/silinemez.
+Ayrıca `zb_util.c` RAM dosya/dizinlerini VFS üzerine bir önbellek/katman olarak sunar: yazma ve `mkdir`/`rm`/`touch` RAM katmanına gider, okuma önce RAM'e, yoksa salt okunur Zerofs/disk VFS'ine bakar; VFS dizinleri ve dosyaları RAM tarafından gölgelenemez/silinemez; `cp` VFS dosya/ağaçlarını RAM'e kopyalayabilir, `mv` yalnız RAM girdilerini taşır.
 
 Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş bitince tek seferde bırakılır. Kalıcı durum `struct zbash` içindedir: değişkenler, fonksiyonlar, RAM dosya ve dizinleri, konum parametreleri ve akış durumu. İleride kullanıcı alanına taşınırken yalnızca konsol yakalama, RAM dosya ve çekirdek komut geri çağrısı katmanlarının sistem çağrılarıyla değiştirilmesi hedeflenir.
 
 ## Test
 
-`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı, sözdizimi hatası sonrası toparlanma, `cd`/`pwd`/`ls` ve göreli yol çözümleme, RAM dizinleri (`mkdir -p`, `touch`, `rmdir`, `rm -r` ve VFS salt okunurluk sınırları), etkileşimli satır düzenleme/geçmiş/sekme tamamlama ve `read` istemini doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.
+`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı, sözdizimi hatası sonrası toparlanma, `cd`/`pwd`/`ls` ve göreli yol çözümleme, RAM dizinleri (`mkdir -p`, `touch`, `rmdir`, `rm -r` ve VFS salt okunurluk sınırları), `cp`/`cp -r`/`mv` (VFS'den RAM'e kopyalama, dizin ağacı kopyalama/taşıma ve hata durumları), etkileşimli satır düzenleme/geçmiş/sekme tamamlama ve `read` istemini doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.

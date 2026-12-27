@@ -118,6 +118,23 @@ fi
     sleep 0.15
     printf '%s\n' 'rm /work/sub/deep/x.txt; rmdir /work/sub/deep; rmdir /work/sub; cd /; rm -r /work; [ ! -e /work ] && echo ramdir-clean'
     sleep 0.20
+    # RAM/VFS cp and mv: files, recursive copies, directories and errors.
+    printf '%s\n' 'mkdir -p /work2/tree/sub; echo one > /work2/a.txt; echo deep > /work2/tree/sub/f; cp /work2/a.txt /work2/b.txt; echo cp1=$(cat /work2/b.txt) $(cat /work2/a.txt)'
+    sleep 0.25
+    printf '%s\n' 'cp /etc/version /work2/ver; cp /work2/a.txt /work2/tree; echo cp2=$(cat /work2/ver) $(cat /work2/tree/a.txt)'
+    sleep 0.25
+    printf '%s\n' 'cp -r /etc /work2/etc2; cp -r /work2/tree /work2/tcopy; echo cp3=$(cat /work2/etc2/version) $(cat /work2/tcopy/sub/f)'
+    sleep 0.30
+    printf '%s\n' 'cp /work2 /work2/x; cp /work2/a.txt /work2/a.txt'
+    sleep 0.20
+    printf '%s\n' 'mv /work2/b.txt /work2/c.txt; mv /work2/c.txt /work2/tree; echo mv1=$(cat /work2/tree/c.txt); [ ! -e /work2/c.txt ] && echo mv-gone'
+    sleep 0.25
+    printf '%s\n' 'echo old > /work2/c.txt; echo fresh > /work2/n.txt; mv /work2/n.txt /work2/c.txt; mv /work2/tree /work2/renamed; echo mv2=$(cat /work2/c.txt) $(cat /work2/renamed/sub/f)'
+    sleep 0.30
+    printf '%s\n' 'mv /work2/renamed /work2/renamed/sub; mv /etc/version /work2/v2'
+    sleep 0.20
+    printf '%s\n' 'rm -r /work2; [ ! -e /work2 ] && echo cpmv-clean'
+    sleep 0.20
     # Interactive line editing, history and read from the console.
     printf 'echo abc'; sleep 0.12
     printf '\033[D\033[D'; sleep 0.08
@@ -280,6 +297,17 @@ check_line "rm: cannot remove '/work/sub': Is a directory"
 check_line "rmdir: failed to remove '/work': Directory not empty"
 check_line "errs-ok"
 check_line "ramdir-clean"
+check_line "cp1=one one"
+check_line "cp2=ZerOS userland initramfs ready one"
+check_line "cp3=ZerOS userland initramfs ready deep"
+check_line "cp: -r not specified; omitting directory '/work2'"
+check_line "cp: '/work2/a.txt' and '/work2/a.txt' are the same file"
+check_line "mv1=one"
+check_line "mv-gone"
+check_line "mv2=fresh deep"
+check_line "mv: cannot move '/work2/renamed' to '/work2/renamed/sub': Invalid argument"
+check_line "mv: cannot move '/etc/version' to '/work2/v2': Read-only file system"
+check_line "cpmv-clean"
 # Interactive editing results.
 check_line "aXbc"
 check_line "ok"

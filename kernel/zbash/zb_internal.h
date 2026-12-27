@@ -192,7 +192,9 @@ enum zb_fs_result {
     ZB_FS_ERR_NOTEMPTY = -5,
     ZB_FS_ERR_ROFS = -6,
     ZB_FS_ERR_NOMEM = -7,
-    ZB_FS_ERR_INVAL = -8
+    ZB_FS_ERR_INVAL = -8,
+    ZB_FS_ERR_NEED_R = -9,
+    ZB_FS_ERR_SAME = -10
 };
 
 struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name);
@@ -211,6 +213,8 @@ int zb_mkdir(struct zbash *sh, const char *name, int parents);
 int zb_rm(struct zbash *sh, const char *name, int recursive);
 int zb_rmdir(struct zbash *sh, const char *name);
 int zb_touch(struct zbash *sh, const char *name);
+int zb_cp(struct zbash *sh, const char *src, const char *dst, int recursive);
+int zb_mv(struct zbash *sh, const char *src, const char *dst);
 
 /* local variable frames */
 void zb_frame_push(struct zbash *sh);

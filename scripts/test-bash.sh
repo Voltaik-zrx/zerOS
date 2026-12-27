@@ -154,6 +154,19 @@ fi
     sleep 0.25
     printf '%s\n' 'rm -r /glob; [ ! -e /glob ] && echo glob-clean'
     sleep 0.20
+    # Line tools: tail, sort, uniq over files and pipes.
+    printf '%s\n' 'mkdir -p /tools; printf "b 2\nc 3\na 1\na 1\n" > /tools/s.txt; sort /tools/s.txt; echo sort-rc=$?'
+    sleep 0.25
+    printf '%s\n' 'sort -r /tools/s.txt; sort -u /tools/s.txt; printf "3\n2\n10\n1\n" | sort -n; printf "3\n2\n10\n1\n" | sort'
+    sleep 0.30
+    printf '%s\n' 'printf "x\ny\ny\nz\n" | sort | uniq; printf "x\ny\ny\n" | uniq -c'
+    sleep 0.25
+    printf '%s\n' 'printf "l1\nl2\nl3\nl4\nl5\n" > /tools/t.txt; tail -n 2 /tools/t.txt; tail /tools/t.txt | head -n 1; tail -n 0 /tools/t.txt; echo tail0-rc=$?'
+    sleep 0.25
+    printf '%s\n' 'tail -n 99 /tools/t.txt; tail -n abc /tools/t.txt; sort -q /tools/s.txt; echo err-rc=$?'
+    sleep 0.25
+    printf '%s\n' 'printf "a\nb\n" | tail; rm /tools/s.txt /tools/t.txt; cd /; rm -r /tools'
+    sleep 0.20
     # Interactive line editing, history and read from the console.
     printf 'echo abc'; sleep 0.12
     printf '\033[D\033[D'; sleep 0.08
@@ -350,6 +363,22 @@ check_line "G17: pre*post"
 check_line "G18: /etc/hello.sh /etc/motd /etc/version"
 check_line "G19: /glob/../etc/version"
 check_line "glob-clean"
+check_line "sort-rc=0"
+check_line "a 1"
+check_line "b 2"
+check_line "c 3"
+check_line "1"
+check_line "2"
+check_line "10"
+check_line "1 x"
+check_line "2 y"
+check_line "l4"
+check_line "l5"
+check_line "l1"
+check_line "tail0-rc=0"
+check_line "tail: invalid line count"
+check_line "sort: invalid option: -q"
+check_line "err-rc=2"
 # Interactive editing results.
 check_line "aXbc"
 check_line "ok"

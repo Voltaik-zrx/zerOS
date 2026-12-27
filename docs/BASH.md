@@ -63,7 +63,7 @@
 - `cp [-r|-R] kaynak... hedef` — dosyaları RAM katmanına kopyalar (kaynak RAM veya salt okunur VFS dosyası olabilir); hedef var olan bir dizinse kaynak taban adıyla içine kopyalanır. `-r`/`-R` dizinleri (VFS ağaçları dahil) özyinelemeli kopyalar, hedef dizinle birleştirir; hedef kaynağın kendisi veya altındaysa hata verir.
 - `mv kaynak... hedef` — yalnız RAM dosya/dizinlerini yeniden adlandırır veya var olan bir hedef dizinin içine taşır; VFS girdileri salt okunur olduğundan taşınamaz (`Read-only file system`). Dosya hedefteki RAM dosyasını değiştirebilir, VFS dosyasının üzerine RAM örtüsü olarak yerleşebilir; dizin hedef alınmışsa hedef boş olmalıdır ve dizin kendi alt ağacına taşınamaz.
 - `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
-- Yardımcılar: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `ls`.
+- Yardımcılar: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `tail [-n N]` (varsayılan 10), `sort [-r -u -n]` (birleştirme sıralaması; `-n` satır başındaki sayıya göre), `uniq [-c]` (ardışık eş satırları özetler; önce `sort` kullanın), `ls`.
 
 ### Çekirdek komutları
 
@@ -102,7 +102,7 @@ kernel/zbash/zb_parse.c        sözcüksel çözümleyici + özyinelemeli iniş 
 kernel/zbash/zb_expand.c       tırnak/genişletme, aritmetik, komut ikamesi, sözcük bölme
 kernel/zbash/zb_exec.c         AST yürütme, borular, alt kabuklar, fonksiyon çağrısı
 kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, cd, pwd, mkdir, rm, cp, mv, ...)
-kernel/zbash/zb_utilcmds.c     yardımcılar (cat, ls, wc, tr, grep, head) + tamamlama
+kernel/zbash/zb_utilcmds.c     yardımcılar (cat, ls, wc, tr, grep, head, tail, sort, uniq) + tamamlama
 kernel/shell.c                 satır düzenleyici, geçmiş, sekme tamamlama, çekirdek komutları
 kernel/arch/x86_64/keyboard.c  PS/2 scancode → ASCII/ANSI/Ctrl çevirisi
 ```

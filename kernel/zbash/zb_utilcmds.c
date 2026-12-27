@@ -611,6 +611,304 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* line helpers: tail, sort, uniq                                     */
+/* ------------------------------------------------------------------ */
+
+struct u_line {
+    const char *p;
+    size_t len;
+};
+
+static int u_split_lines(const char *data, size_t len, struct u_line **out,
+                         size_t *out_n)
+{
+    *out = NULL;
+    *out_n = 0;
+    size_t n = 0;
+    for (size_t i = 0; i < len;) {
+        size_t end = i;
+        while (end < len && data[end] != '\n') {
+            end++;
+        }
+        n++;
+        i = end < len ? end + 1 : end;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    struct u_line *lines = (struct u_line *)kmalloc(n * sizeof(*lines));
+    if (lines == NULL) {
+        return -1;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < len;) {
+        size_t end = i;
+        while (end < len && data[end] != '\n') {
+            end++;
+        }
+        lines[k].p = data + i;
+        lines[k].len = end - i;
+        k++;
+        i = end < len ? end + 1 : end;
+    }
+    *out = lines;
+    *out_n = n;
+    return 0;
+}
+
+static int u_line_cmp_lex(const struct u_line *a, const struct u_line *b)
+{
+    size_t m = a->len < b->len ? a->len : b->len;
+    int c = memcmp(a->p, b->p, m);
+    if (c != 0) {
+        return c;
+    }
+    if (a->len < b->len) {
+        return -1;
+    }
+    if (a->len > b->len) {
+        return 1;
+    }
+    return 0;
+}
+
+static int u_line_eq(const struct u_line *a, const struct u_line *b)
+{
+    return a->len == b->len && memcmp(a->p, b->p, a->len) == 0;
+}
+
+static int64_t u_line_num(const struct u_line *s)
+{
+    size_t i = 0;
+    while (i < s->len && (s->p[i] == ' ' || s->p[i] == '\t')) {
+        i++;
+    }
+    int neg = 0;
+    if (i < s->len && (s->p[i] == '+' || s->p[i] == '-')) {
+        neg = (s->p[i] == '-');
+        i++;
+    }
+    uint64_t v = 0;
+    while (i < s->len && s->p[i] >= '0' && s->p[i] <= '9') {
+        v = v * 10u + (uint64_t)(s->p[i] - '0');
+        i++;
+    }
+    return neg ? -(int64_t)v : (int64_t)v;
+}
+
+static int u_line_cmp(const struct u_line *a, const struct u_line *b,
+                      int reverse, int numeric)
+{
+    int c;
+    if (numeric) {
+        int64_t av = u_line_num(a);
+        int64_t bv = u_line_num(b);
+        c = av < bv ? -1 : (av > bv ? 1 : 0);
+    } else {
+        c = u_line_cmp_lex(a, b);
+    }
+    return reverse ? -c : c;
+}
+
+static void u_sort_merge(struct u_line *a, struct u_line *tmp, size_t lo,
+                         size_t hi, int reverse, int numeric)
+{
+    if (hi - lo < 2) {
+        return;
+    }
+    size_t mid = lo + (hi - lo) / 2;
+    u_sort_merge(a, tmp, lo, mid, reverse, numeric);
+    u_sort_merge(a, tmp, mid, hi, reverse, numeric);
+    size_t i = lo;
+    size_t j = mid;
+    size_t k = lo;
+    while (i < mid && j < hi) {
+        if (u_line_cmp(&a[i], &a[j], reverse, numeric) <= 0) {
+            tmp[k++] = a[i++];
+        } else {
+            tmp[k++] = a[j++];
+        }
+    }
+    while (i < mid) {
+        tmp[k++] = a[i++];
+    }
+    while (j < hi) {
+        tmp[k++] = a[j++];
+    }
+    for (size_t t = lo; t < hi; t++) {
+        a[t] = tmp[t];
+    }
+}
+
+static void u_print_line(const struct u_line *s)
+{
+    for (size_t i = 0; i < s->len; i++) {
+        console_putc(s->p[i]);
+    }
+    console_putc('\n');
+}
+
+static int u_tail(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
+{
+    int n = 10;
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+        int64_t v;
+        if (!zb_parse_int(argv[i + 1], &v) || v < 0) {
+            console_puts("tail: invalid line count\n");
+            return 1;
+        }
+        n = (int)v;
+        i += 2;
+    }
+    struct stream st;
+    if (i < argc) {
+        if (stream_from_arg(sh, argv[i], &st) != 0) {
+            return 1;
+        }
+    } else {
+        stream_stdin(ctx, &st);
+    }
+    size_t start = st.len;
+    if (n > 0 && st.len > 0) {
+        size_t scan = st.len;
+        if (st.data[scan - 1] == '\n') {
+            scan--;
+        }
+        int nl = 0;
+        start = 0;
+        while (scan > 0) {
+            scan--;
+            if (st.data[scan] == '\n') {
+                nl++;
+                if (nl == n) {
+                    start = scan + 1;
+                    break;
+                }
+            }
+        }
+    }
+    for (size_t k = start; k < st.len; k++) {
+        console_putc(st.data[k]);
+    }
+    if (ctx != NULL && i >= argc) {
+        ctx->in_pos = ctx->in_len;
+    }
+    stream_release(&st);
+    return 0;
+}
+
+static int u_sort(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
+{
+    int reverse = 0, unique = 0, numeric = 0;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j] != '\0'; j++) {
+            char c = argv[i][j];
+            if (c == 'r') reverse = 1;
+            else if (c == 'u') unique = 1;
+            else if (c == 'n') numeric = 1;
+            else {
+                console_puts("sort: invalid option: -");
+                console_putc(c);
+                console_putc('\n');
+                return 2;
+            }
+        }
+        i++;
+    }
+    struct stream st;
+    int from_stdin = (i >= argc);
+    if (!from_stdin) {
+        if (stream_from_arg(sh, argv[i], &st) != 0) {
+            return 1;
+        }
+    } else {
+        stream_stdin(ctx, &st);
+    }
+    struct u_line *lines = NULL;
+    size_t n = 0;
+    if (u_split_lines(st.data, st.len, &lines, &n) != 0) {
+        console_puts("sort: out of memory\n");
+        stream_release(&st);
+        return 1;
+    }
+    if (n > 1) {
+        struct u_line *tmp = (struct u_line *)kmalloc(n * sizeof(*tmp));
+        if (tmp == NULL) {
+            kfree(lines);
+            console_puts("sort: out of memory\n");
+            stream_release(&st);
+            return 1;
+        }
+        u_sort_merge(lines, tmp, 0, n, reverse, numeric);
+        kfree(tmp);
+    }
+    for (size_t k = 0; k < n; k++) {
+        if (unique && k > 0 &&
+            u_line_cmp(&lines[k - 1], &lines[k], reverse, numeric) == 0) {
+            continue;
+        }
+        u_print_line(&lines[k]);
+    }
+    if (from_stdin && ctx != NULL) {
+        ctx->in_pos = ctx->in_len;
+    }
+    kfree(lines);
+    stream_release(&st);
+    return 0;
+}
+
+static int u_uniq(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
+{
+    int count_only = 0;
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "-c") == 0) {
+        count_only = 1;
+        i++;
+    }
+    struct stream st;
+    int from_stdin = (i >= argc);
+    if (!from_stdin) {
+        if (stream_from_arg(sh, argv[i], &st) != 0) {
+            return 1;
+        }
+    } else {
+        stream_stdin(ctx, &st);
+    }
+    struct u_line *lines = NULL;
+    size_t n = 0;
+    if (u_split_lines(st.data, st.len, &lines, &n) != 0) {
+        console_puts("uniq: out of memory\n");
+        stream_release(&st);
+        return 1;
+    }
+    size_t k = 0;
+    while (k < n) {
+        size_t j = k + 1;
+        while (j < n && u_line_eq(&lines[k], &lines[j])) {
+            j++;
+        }
+        if (count_only) {
+            out_u64((uint64_t)(j - k), 10, 0);
+            console_putc(' ');
+        }
+        u_print_line(&lines[k]);
+        k = j;
+    }
+    if (from_stdin && ctx != NULL) {
+        ctx->in_pos = ctx->in_len;
+    }
+    kfree(lines);
+    stream_release(&st);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* ls                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1010,6 +1308,15 @@ int zb_run_util(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
     if (strcmp(cmd, "head") == 0) {
         return u_head(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "tail") == 0) {
+        return u_tail(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "sort") == 0) {
+        return u_sort(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "uniq") == 0) {
+        return u_uniq(sh, ctx, argc, argv);
     }
     (void)print_escaped_char;
     return -1;

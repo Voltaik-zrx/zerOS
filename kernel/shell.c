@@ -1155,7 +1155,8 @@ static const char *const g_completion_commands[] = {
     ":", "true", "false", "echo", "printf", "test", "[", "set", "unset",
     "export", "read", "shift", "exit", "return", "break", "continue",
     "local", "eval", "source", ".", "cd", "pwd", "mkdir", "rmdir", "rm",
-    "touch", "cp", "mv", "cat", "ls", "wc", "tr", "grep", "head", "help", "info", "mem",
+    "touch", "cp", "mv", "cat", "ls", "wc", "tr", "grep", "head", "tail", "sort", "uniq",
+    "help", "info", "mem",
     "memtest", "vmmtest", "disk", "disktest", "init", "sh", "run", "ps",
     "uptime", "clear", "version", "reboot", "halt", NULL
 };

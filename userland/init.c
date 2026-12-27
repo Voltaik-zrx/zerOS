@@ -220,10 +220,10 @@ int main(void)
         }
     }
 
-    if (mount(0, 1, "/disk2") != 0) {
+    if (mount(0, 2, "/disk2") != 0) {
         fail("mount syscall");
     }
-    if (mount(0, 1, "/disk2") != -ZE_EXIST ||
+    if (mount(0, 2, "/disk2") != -ZE_EXIST ||
         mount(9, 1, "/invalid-drive") != -ZE_INVAL ||
         mount(0, 1, (const char *)0x100000) != -ZE_FAULT) {
         fail("mount validation");
@@ -241,7 +241,7 @@ int main(void)
             fail("read syscall-mounted partition");
         }
     }
-    puts("init: mount syscall and duplicate/argument checks ok\n");
+    puts("init: second MBR partition mount and validation ok\n");
 
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);

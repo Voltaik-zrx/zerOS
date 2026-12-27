@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Caught handlers, kernel-owned `sigreturn` context, pending delivery, process-group signals, terminal ownership, Ctrl+Z, and `/bin/sh` `jobs`/`fg`/`bg`/`&` job control are in place with QEMU coverage. Next implement mount listing and GPT partition parsing, then procfs information nodes; keep writable filesystem/ATA DMA/RAM disk until after those stages. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, process-group signals, terminal ownership, Ctrl+Z, and `/bin/sh` `jobs`/`fg`/`bg`/`&` job control are in place with QEMU coverage. User `mount` syscall and utility plus MBR multi-partition mounting are in place. Next implement GPT parsing, then procfs information nodes; keep writable filesystem/ATA DMA/RAM disk until after those stages. Commit each passing slice.

@@ -42,7 +42,7 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     sleep 2.5
     printf 'run sh\n'
     sleep 0.4
-    printf 'mount 0 1 /disk3\n'
+    printf 'mount 0 2 /disk3\n'
     sleep 0.3
     printf 'cat /disk3/readme.txt\n'
     sleep 0.2
@@ -166,6 +166,7 @@ check "zerofstest: PASS"
 check "proctest: PASS"
 check "disktest: PASS (ATA PIO write/read/flush"
 check "part1: type=0x83 start=1 sectors=127"
+check "part2: type=0x83 start=128 sectors=127"
 check "disk: Zerofs partition mounted at /disk"
 check "address space clone"
 check "user: started init as pid 1"
@@ -196,7 +197,7 @@ check "init: address space isolation ok"
 check "init: kernel page protection ok"
 check "init: process group/session setup ok"
 check "init: process-group signal/terminal owner ok"
-check "init: mount syscall and duplicate/argument checks ok"
+check "init: second MBR partition mount and validation ok"
 check "init: stop/continue waitpid semantics ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"

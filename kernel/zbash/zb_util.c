@@ -770,6 +770,9 @@ struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name)
 
 void zb_file_clear(struct zb_ramfile *f)
 {
+    if (f->dev_null) {
+        return;
+    }
     f->len = 0;
     if (f->data != NULL) {
         f->data[0] = '\0';
@@ -869,6 +872,16 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
         zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
         return ZB_FS_ERR_INVAL;
     }
+    /* Writes to /dev/null are discarded instead of creating a RAM file. */
+    static struct zb_ramfile devnull = {
+        "/dev/null", NULL, 0, 0, NULL, 1,
+    };
+    if (strcmp(path, "/dev/null") == 0) {
+        if (out != NULL) {
+            *out = &devnull;
+        }
+        return ZB_FS_OK;
+    }
     enum zb_path_kind kind = zb_path_kind_abs(sh, path);
     if (kind == ZB_PATH_RAM_FILE) {
         struct zb_ramfile *f = file_find_abs(sh, path);
@@ -910,6 +923,7 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
     f->data = NULL;
     f->len = 0;
     f->cap = 0;
+    f->dev_null = 0;
     f->next = sh->files;
     sh->files = f;
     if (out != NULL) {
@@ -1587,6 +1601,11 @@ int zb_mv(struct zbash *sh, const char *src, const char *dst)
         return ZB_FS_ERR_NOTDIR;
     }
 
+    /* Renaming onto the device node would shadow /dev/null with a RAM
+     * file; keep the device permanent instead. */
+    if (strcmp(target, "/dev/null") == 0) {
+        return ZB_FS_ERR_ROFS;
+    }
     enum zb_path_kind tkind = zb_path_kind_abs(sh, target);
     if (skind == ZB_PATH_RAM_FILE) {
         if (tkind == ZB_PATH_RAM_DIR || tkind == ZB_PATH_VFS_DIR) {
@@ -1623,6 +1642,9 @@ int zb_mv(struct zbash *sh, const char *src, const char *dst)
 
 int zb_file_putc(struct zb_ramfile *f, char c)
 {
+    if (f->dev_null) {
+        return 0;
+    }
     if (f->len + 2 > f->cap) {
         size_t ncap = f->cap > 0 ? f->cap * 2 : 64;
         while (ncap < f->len + 2) {

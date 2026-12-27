@@ -36,6 +36,21 @@ struct vfs_node *vfs_root(void)
     return root_node;
 }
 
+/* Minimal device directory: /dev/null reads as an empty file; the zbash
+ * layer turns writes to it into a discard sink. */
+void devfs_init(void)
+{
+    struct vfs_node *dev = vfs_add_node(root_node, "dev", ZDT_DIR, NULL, 0, 0);
+    if (dev == NULL) {
+        kprintf("[vfs] warning: cannot create /dev\n");
+        return;
+    }
+    static const uint8_t empty[1] = { 0 };
+    if (vfs_add_node(dev, "null", ZDT_FILE, empty, 0, 0) == NULL) {
+        kprintf("[vfs] warning: cannot create /dev/null\n");
+    }
+}
+
 static struct vfs_node *find_child(struct vfs_node *dir, const char *name)
 {
     for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {

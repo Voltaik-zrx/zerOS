@@ -104,6 +104,7 @@ struct zb_ramfile {
     size_t len;
     size_t cap;
     struct zb_ramfile *next;
+    int dev_null;               /* /dev/null: writes are discarded */
 };
 
 /* RAM overlay directory (temporary; VFS remains read-only). */

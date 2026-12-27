@@ -16,6 +16,7 @@ struct vfs_node {
 };
 
 void vfs_init(void);
+void devfs_init(void);
 void zerofs_init(const uint8_t *image, size_t len);
 int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint);
 int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,

@@ -167,6 +167,15 @@ fi
     sleep 0.25
     printf '%s\n' 'printf "a\nb\n" | tail; rm /tools/s.txt /tools/t.txt; cd /; rm -r /tools'
     sleep 0.20
+    # /dev/null device: writes discarded, reads empty, node permanent.
+    printf '%s\n' 'echo hello > /dev/null; echo dn1=$?; [ -e /dev/null ] && [ -f /dev/null ] && echo dn2-exists'
+    sleep 0.25
+    printf '%s\n' 'printf "a\nb\n" >> /dev/null; cat /dev/null; echo dn3=$?; echo bytes=$(wc -c < /dev/null)'
+    sleep 0.25
+    printf '%s\n' 'ls /dev; cd /dev; pwd; cd /; rm /dev/null; mv /etc/version /dev/null'
+    sleep 0.25
+    printf '%s\n' 'echo data > /devnull.tmp; cp /devnull.tmp /dev/null; echo dn4=$?; rm /devnull.tmp'
+    sleep 0.20
     # Interactive line editing, history and read from the console.
     printf 'echo abc'; sleep 0.12
     printf '\033[D\033[D'; sleep 0.08
@@ -379,6 +388,15 @@ check_line "tail0-rc=0"
 check_line "tail: invalid line count"
 check_line "sort: invalid option: -q"
 check_line "err-rc=2"
+check_line "dn1=0"
+check_line "dn2-exists"
+check_line "dn3=0"
+check_line "bytes=0"
+check_line "null"
+check_line "/dev"
+check_line "rm: cannot remove '/dev/null': Read-only file system"
+check_line "mv: cannot move '/etc/version' to '/dev/null': Read-only file system"
+check_line "dn4=0"
 # Interactive editing results.
 check_line "aXbc"
 check_line "ok"

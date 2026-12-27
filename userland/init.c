@@ -175,6 +175,28 @@ int main(void)
     close(fd);
     puts("init: /dev/zero read ok\n");
 
+    fd = open("/proc/meminfo", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open /proc/meminfo");
+    }
+    n = read(fd, buf, sizeof(buf) - 1);
+    if (n <= 0 || memcmp(buf, "MemTotal: ", 10) != 0) {
+        fail("read /proc/meminfo");
+    }
+    close(fd);
+    fd = open("/proc/uptime", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf) - 1) <= 0) {
+        fail("read /proc/uptime");
+    }
+    close(fd);
+    fd = open("/proc/partitions", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf) - 1) <= 0 ||
+        memcmp(buf, "major minor", 11) != 0) {
+        fail("read /proc/partitions");
+    }
+    close(fd);
+    puts("init: /proc information nodes ok\n");
+
     char cwd[ZEROS_PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) <= 0 || strcmp(cwd, "/") != 0) {
         fail("getcwd root");

@@ -8,6 +8,9 @@ enum vfs_device {
     VFS_DEVICE_NONE = 0,
     VFS_DEVICE_NULL,
     VFS_DEVICE_ZERO,
+    VFS_DEVICE_PROC_UPTIME,
+    VFS_DEVICE_PROC_MEMINFO,
+    VFS_DEVICE_PROC_PARTITIONS,
 };
 
 struct vfs_node {
@@ -25,6 +28,7 @@ struct vfs_node {
 
 void vfs_init(void);
 void devfs_init(void);
+void procfs_init(void);
 void zerofs_init(const uint8_t *image, size_t len);
 int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint);
 int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,

@@ -56,7 +56,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Mount syscall + `/bin/mount DRIVE PARTITION MOUNTPOINT`; farklı MBR bölümünü kullanıcı alanından ayrı VFS yoluna bağlama (QEMU ring-3 testi)
 - [x] MBR primary bölümlerini listeleme ve kullanıcı alanından bölüm 2’yi ayrı VFS yoluna bağlama (QEMU test diski iki Zerofs bölümü içerir)
 - [x] GPT header/table CRC doğrulaması, 128 girdiye kadar GPT bölüm seçimi ve ikinci QEMU diskinden kullanıcı alanı mount testi
-- [ ] `/proc` benzeri bilgi düğümleri
+- [x] `/proc/uptime`, `/proc/meminfo`, `/proc/partitions` salt okunur bilgi düğümleri; ring-3 okuma testi
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
 

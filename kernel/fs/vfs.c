@@ -11,9 +11,73 @@
 #include <zerox/kheap.h>
 #include <zerox/string.h>
 #include <zerox/kprintf.h>
+#include <zerox/pmm.h>
+#include <zerox/timer.h>
+#include <zerox/ata.h>
 #include <zeros/syscall.h>
 
 static struct vfs_node *root_node;
+
+static size_t append_text(char *dst, size_t cap, size_t pos, const char *src)
+{
+    while (*src != '\0' && pos + 1 < cap) dst[pos++] = *src++;
+    dst[pos] = '\0';
+    return pos;
+}
+
+static size_t append_u64(char *dst, size_t cap, size_t pos, uint64_t value)
+{
+    char digits[24];
+    size_t n = 0;
+    do { digits[n++] = (char)('0' + value % 10); value /= 10; } while (value && n < sizeof(digits));
+    while (n && pos + 1 < cap) dst[pos++] = digits[--n];
+    dst[pos] = '\0';
+    return pos;
+}
+
+static size_t proc_contents(uint32_t device, char *dst, size_t cap)
+{
+    size_t pos = 0;
+    dst[0] = '\0';
+    if (device == VFS_DEVICE_PROC_UPTIME) {
+        pos = append_u64(dst, cap, pos, timer_uptime_ms() / 1000);
+        pos = append_text(dst, cap, pos, ".");
+        pos = append_u64(dst, cap, pos, (timer_uptime_ms() % 1000) / 10);
+        return append_text(dst, cap, pos, " 0.00\n");
+    }
+    if (device == VFS_DEVICE_PROC_MEMINFO) {
+        struct pmm_stats stats = pmm_get_stats();
+        pos = append_text(dst, cap, pos, "MemTotal: ");
+        pos = append_u64(dst, cap, pos, stats.usable_bytes / 1024);
+        pos = append_text(dst, cap, pos, " kB\nMemFree: ");
+        pos = append_u64(dst, cap, pos, ((uint64_t)stats.free_pages * PMM_PAGE_SIZE) / 1024);
+        return append_text(dst, cap, pos, " kB\n");
+    }
+    if (device == VFS_DEVICE_PROC_PARTITIONS) {
+        pos = append_text(dst, cap, pos, "major minor  #blocks  name\n");
+        for (int d = 0; d < ATA_MAX_DRIVES; d++) {
+            struct ata_dev *drive = ata_drive(d);
+            if (drive == NULL || !drive->present) continue;
+            for (int p = 0; p < ata_partition_count(d); p++) {
+                uint32_t lba = 0, sectors = 0;
+                uint8_t type = 0;
+                if (ata_get_partition(d, p, &lba, &sectors, &type) != 0) continue;
+                UNUSED(lba); UNUSED(type);
+                pos = append_text(dst, cap, pos, "  3 ");
+                pos = append_u64(dst, cap, pos, (uint64_t)d * ATA_MAX_PARTITIONS + p + 1);
+                pos = append_text(dst, cap, pos, " ");
+                pos = append_u64(dst, cap, pos, ((uint64_t)sectors * 512) / 1024);
+                pos = append_text(dst, cap, pos, " hd");
+                pos = append_text(dst, cap, pos, d == 0 ? "a" : "b");
+                pos = append_text(dst, cap, pos, "p");
+                pos = append_u64(dst, cap, pos, (uint64_t)p + 1);
+                pos = append_text(dst, cap, pos, "\n");
+            }
+        }
+        return pos;
+    }
+    return 0;
+}
 
 void vfs_init(void)
 {
@@ -59,6 +123,20 @@ void devfs_init(void)
         kprintf("[vfs] warning: cannot create /dev/zero\n");
     } else {
         zero_node->device = VFS_DEVICE_ZERO;
+    }
+}
+
+void procfs_init(void)
+{
+    struct vfs_node *proc = vfs_add_node(root_node, "proc", ZDT_DIR, NULL, 0, 0);
+    if (proc == NULL) { kprintf("[vfs] warning: cannot create /proc\n"); return; }
+    const char *names[] = { "uptime", "meminfo", "partitions" };
+    const uint32_t devices[] = { VFS_DEVICE_PROC_UPTIME, VFS_DEVICE_PROC_MEMINFO,
+                                 VFS_DEVICE_PROC_PARTITIONS };
+    for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+        struct vfs_node *node = vfs_add_node(proc, names[i], ZDT_FILE, NULL, 0, 0);
+        if (node == NULL) { kprintf("[vfs] warning: cannot create /proc/%s\n", names[i]); continue; }
+        node->device = devices[i];
     }
 }
 
@@ -258,6 +336,16 @@ int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf,
     }
     if (node->device == VFS_DEVICE_ZERO) {
         memset(buf, 0, len);
+        return (int64_t)len;
+    }
+    if (node->device >= VFS_DEVICE_PROC_UPTIME &&
+        node->device <= VFS_DEVICE_PROC_PARTITIONS) {
+        char contents[512];
+        size_t total = proc_contents(node->device, contents, sizeof(contents));
+        if (off >= total) return 0;
+        size_t avail = total - (size_t)off;
+        if (len > avail) len = avail;
+        memcpy(buf, contents + off, len);
         return (int64_t)len;
     }
     if (off >= node->size) {

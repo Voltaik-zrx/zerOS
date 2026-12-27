@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Caught handlers, kernel-owned `sigreturn` context, pending delivery, process-group signals, terminal ownership, Ctrl+Z, and `/bin/sh` `jobs`/`fg`/`bg`/`&` job control are in place with QEMU coverage. User `mount` syscall and utility plus MBR multi-partition mounting are in place. GPT header/table CRC parsing and QEMU mount coverage are in place. Next add procfs information nodes; keep writable filesystem/ATA DMA/RAM disk until after those stages. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, process-group signals, terminal ownership, Ctrl+Z, and `/bin/sh` `jobs`/`fg`/`bg`/`&` job control are in place with QEMU coverage. User `mount` syscall and utility plus MBR multi-partition mounting are in place. GPT header/table CRC parsing and QEMU mount coverage are in place. Read-only `/proc/uptime`, `/proc/meminfo`, and `/proc/partitions` nodes are implemented and covered by the ring-3 QEMU test. Next implement writable ramfs; then IRQ14/15 and DMA ATA with a RAM disk. Commit each passing slice.

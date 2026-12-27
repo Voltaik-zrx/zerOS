@@ -714,6 +714,41 @@ static int exec_for(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
     return node_status(sh, status);
 }
 
+static int exec_case(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
+{
+    struct zb_buf wb;
+    zb_buf_init(&wb);
+    if (zb_expand_plain(sh, n->word, &wb) != 0) {
+        zb_buf_free(&wb);
+        return node_status(sh, 1);
+    }
+    const char *word = zb_buf_cstr(&wb);
+    int status = 0;
+
+    for (struct zb_case_item *it = n->cases; it != NULL; it = it->next) {
+        int matched = 0;
+        for (int i = 0; i < it->npats && !matched; i++) {
+            struct zb_buf pb;
+            zb_buf_init(&pb);
+            if (zb_expand_pattern(sh, it->pats[i], &pb) != 0) {
+                zb_buf_free(&pb);
+                zb_buf_free(&wb);
+                return node_status(sh, 1);
+            }
+            if (zb_pat_match(zb_buf_cstr(&pb), word, 0)) {
+                matched = 1;
+            }
+            zb_buf_free(&pb);
+        }
+        if (matched) {
+            status = it->body != NULL ? exec_node(sh, ctx, it->body) : 0;
+            break;
+        }
+    }
+    zb_buf_free(&wb);
+    return node_status(sh, status);
+}
+
 static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
 {
     if (n == NULL) {
@@ -769,6 +804,8 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
         return exec_while(sh, ctx, n);
     case ZB_N_FOR:
         return exec_for(sh, ctx, n);
+    case ZB_N_CASE:
+        return exec_case(sh, ctx, n);
     case ZB_N_FUNC:
         if (zb_func_set(sh, n->name, n->body_text) != 0) {
             cmd_error(NULL, "out of memory");

@@ -18,7 +18,8 @@ enum {
     T_RPAREN,       /* ) */
     T_REDIR_OUT,    /* > */
     T_REDIR_APPEND, /* >> */
-    T_REDIR_IN      /* < */
+    T_REDIR_IN,     /* < */
+    T_DSEMI         /* ;; */
 };
 
 struct token {
@@ -438,7 +439,15 @@ static int lex_all(struct lexer *lx)
             continue;
         }
         if (c == '\n' || c == ';') {
-            size_t pos = lx->i++;
+            size_t pos = lx->i;
+            if (c == ';' && lx->i + 1 < len && src[lx->i + 1] == ';') {
+                lx->i += 2;
+                if (lex_push(lx, T_DSEMI, NULL, 0, pos, lx->i) != 0) {
+                    return -1;
+                }
+                continue;
+            }
+            lx->i++;
             if (lex_push(lx, T_SEP, NULL, 0, pos, lx->i) != 0) {
                 return -1;
             }
@@ -628,6 +637,9 @@ static int at_stop(struct parser *p, const char *s1, const char *s2,
     if (t->type == T_EOF) {
         return 1;
     }
+    if (t->type == T_DSEMI) {
+        return 1;
+    }
     if (allow_rparen && t->type == T_RPAREN) {
         return 1;
     }
@@ -761,7 +773,8 @@ static struct zb_node *parse_simple(struct parser *p)
     for (;;) {
         struct token *t = peek(p);
         if (t->type == T_EOF || t->type == T_SEP || t->type == T_PIPE ||
-            t->type == T_AND || t->type == T_OR || t->type == T_RPAREN) {
+            t->type == T_AND || t->type == T_OR || t->type == T_RPAREN ||
+            t->type == T_DSEMI) {
             break;
         }
         if (t->type == T_REDIR_OUT || t->type == T_REDIR_APPEND ||
@@ -837,7 +850,7 @@ static int is_compound_node(struct zb_node *n)
     }
     return n->type == ZB_N_GROUP || n->type == ZB_N_SUBSHELL ||
            n->type == ZB_N_IF || n->type == ZB_N_WHILE ||
-           n->type == ZB_N_FOR;
+           n->type == ZB_N_FOR || n->type == ZB_N_CASE;
 }
 
 static struct zb_node *parse_function_def(struct parser *p, char *name)
@@ -985,6 +998,130 @@ static struct zb_node *parse_if(struct parser *p)
 {
     advance(p); /* if */
     return parse_if_tail(p);
+}
+
+static struct zb_node *parse_case(struct parser *p)
+{
+    advance(p); /* case */
+
+    if (peek(p)->type != T_WORD) {
+        if (peek(p)->type == T_EOF) {
+            p_error(p, 1, "unexpected end of input after 'case'");
+        } else {
+            p_error(p, 0, "expected word after 'case'");
+        }
+        return NULL;
+    }
+    char *word = advance(p)->text;
+
+    skip_seps(p);
+    if (peek(p)->type == T_EOF) {
+        p_error(p, 1, "unexpected end of input in 'case'");
+        return NULL;
+    }
+    if (!tok_word_is(peek(p), "in")) {
+        p_error(p, 0, "expected 'in' after 'case'");
+        return NULL;
+    }
+    advance(p);
+
+    struct zb_case_item *items = NULL;
+    struct zb_case_item **tail = &items;
+
+    for (;;) {
+        skip_seps(p);
+        if (peek(p)->type == T_EOF) {
+            p_error(p, 1, "unexpected end of input in 'case'");
+            return NULL;
+        }
+        if (tok_word_is(peek(p), "esac")) {
+            advance(p);
+            break;
+        }
+        if (peek(p)->type == T_LPAREN) {
+            advance(p);
+        }
+
+        struct wvec wv;
+        wvec_init(&wv);
+        for (;;) {
+            if (peek(p)->type == T_EOF) {
+                wvec_free(&wv);
+                p_error(p, 1, "unexpected end of input in 'case' pattern");
+                return NULL;
+            }
+            if (peek(p)->type != T_WORD) {
+                wvec_free(&wv);
+                p_error(p, 0, "expected pattern in 'case'");
+                return NULL;
+            }
+            struct token *pt = advance(p);
+            if (wvec_push(p, &wv, pt->text) != 0) {
+                wvec_free(&wv);
+                return NULL;
+            }
+            if (peek(p)->type == T_PIPE) {
+                advance(p);
+                continue;
+            }
+            break;
+        }
+        if (peek(p)->type != T_RPAREN) {
+            wvec_free(&wv);
+            if (peek(p)->type == T_EOF) {
+                p_error(p, 1, "unexpected end of input in 'case' pattern");
+            } else {
+                p_error(p, 0, "expected ')' after 'case' pattern");
+            }
+            return NULL;
+        }
+        advance(p);
+
+        struct zb_case_item *it =
+            (struct zb_case_item *)zb_arena_alloc(p->arena, sizeof(*it));
+        if (it == NULL) {
+            wvec_free(&wv);
+            p_error(p, 0, "out of memory");
+            return NULL;
+        }
+        memset(it, 0, sizeof(*it));
+        it->pats = wvec_commit(p, &wv, &it->npats);
+        if (p->failed) {
+            wvec_free(&wv);
+            return NULL;
+        }
+
+        it->body = parse_list(p, "esac", NULL, NULL, 0, 1);
+        if (p->failed) {
+            return NULL;
+        }
+
+        *tail = it;
+        tail = &it->next;
+
+        if (peek(p)->type == T_DSEMI) {
+            advance(p);
+            continue;
+        }
+        if (tok_word_is(peek(p), "esac")) {
+            advance(p);
+            break;
+        }
+        if (peek(p)->type == T_EOF) {
+            p_error(p, 1, "unexpected end of input in 'case'");
+        } else {
+            p_error(p, 0, "expected ';;' or 'esac'");
+        }
+        return NULL;
+    }
+
+    struct zb_node *n = new_node(p, ZB_N_CASE);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->word = word;
+    n->cases = items;
+    return n;
 }
 
 static struct zb_node *parse_for(struct parser *p)
@@ -1162,6 +1299,9 @@ static struct zb_node *parse_command(struct parser *p)
         }
         if (strcmp(t->text, "for") == 0) {
             return parse_for(p);
+        }
+        if (strcmp(t->text, "case") == 0) {
+            return parse_case(p);
         }
         if (strcmp(t->text, "while") == 0) {
             return parse_while(p, 0);

@@ -201,7 +201,15 @@ enum {
     ZB_N_FOR,
     ZB_N_FUNC,
     ZB_N_GROUP,
-    ZB_N_SUBSHELL
+    ZB_N_SUBSHELL,
+    ZB_N_CASE
+};
+
+struct zb_case_item {
+    char **pats;
+    int npats;
+    struct zb_node *body;
+    struct zb_case_item *next;
 };
 
 enum {
@@ -226,6 +234,8 @@ struct zb_node {
     int nwords;
     char *name;
     char *body_text; /* functions: raw source of the body */
+    char *word;      /* case: raw word expression */
+    struct zb_case_item *cases;
     struct zb_redir *redirs;
     int flag; /* pipeline: negated; while: until */
 };
@@ -243,6 +253,15 @@ int zb_expand_fields(struct zbash *sh, const char *raw, int split,
                      struct zb_fields *out);
 /* Expand one raw word without splitting (assignments, redirection names). */
 int zb_expand_plain(struct zbash *sh, const char *raw, struct zb_buf *out);
+/* Expand a shell pattern: quote removal plus expansions, with glob
+ * metacharacters from quoted text or escapes kept literal. */
+int zb_expand_pattern(struct zbash *sh, const char *raw, struct zb_buf *out);
+
+/* Bash-style pattern matching (glob syntax). Returns 1 on match. */
+int zb_pat_match(const char *pat, const char *str, int fold);
+int zb_pat_match_n(const char *pat, size_t pat_len,
+                   const char *str, size_t str_len, int fold);
+int zb_pat_has_glob(const char *pat);
 /* Evaluate an integer arithmetic expression for $((...)). */
 int zb_eval_arith(struct zbash *sh, const char *expr, size_t len, int64_t *out);
 

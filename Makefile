@@ -23,6 +23,7 @@ C_SOURCES := \
 	kernel/zerox.c \
 	kernel/shell.c \
 	kernel/zbash/zb_util.c \
+	kernel/zbash/zb_pat.c \
 	kernel/zbash/zb_parse.c \
 	kernel/zbash/zb_expand.c \
 	kernel/zbash/zb_exec.c \

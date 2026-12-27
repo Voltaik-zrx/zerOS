@@ -34,6 +34,29 @@ fi
     sleep 0.20
     printf '%s\n' 'echo "sub=$(echo hi | tr a-z A-Z)"'
     sleep 0.20
+    # Bash pattern matching: case with glob patterns and alternatives.
+    printf '%s\n' 'x=abcabc; case $x in a*) echo case-star-ok;; *) echo case-bad;; esac'
+    sleep 0.15
+    printf '%s\n' 'n=7; case $n in [0-9]) echo case-class-ok;; esac; case $n in x|7) echo case-alt-ok;; esac'
+    sleep 0.15
+    printf '%s\n' 'p="*"; case abc in $p) echo pat-unquoted-ok;; esac; case abc in "$p") echo pat-quoted-bad;; *) echo pat-quoted-ok;; esac'
+    sleep 0.15
+    # Bash parameter expansion operators.
+    printf '%s\n' 'v=/usr/bin/bash.exe; echo p=${v##*/} d=${v%/*} s=${v#*/} ext=${v%.*}'
+    sleep 0.15
+    printf '%s\n' 'echo sub=${v:5:3} neg=${v: -4} len=${#v}'
+    sleep 0.15
+    printf '%s\n' 't=abcabc; echo rep=${t/a/X} all=${t//a/X} pre=${t/#abc/A} suf=${t/%abc/A} amp=${t/b/[&]}'
+    sleep 0.15
+    printf '%s\n' 'u=AbC; echo cs=${u^^},${u,,},${u^},${u,}; ref=u; echo ind=${!ref}'
+    sleep 0.15
+    # Multiline case: continuation prompt and accumulation.
+    printf '%s\n' 'case foo in'
+    sleep 0.20
+    printf '%s\n' 'f*) echo multi-case-ok;;'
+    sleep 0.15
+    printf '%s\n' 'esac'
+    sleep 0.20
     # Multiline compound command: continuation prompt and accumulated input.
     printf '%s\n' 'if true; then'
     sleep 0.25
@@ -90,6 +113,22 @@ check_line "AA"
 check_line "CC"
 check "src=ok"
 check "sub=HI"
+check_line "case-star-ok"
+check_line "case-class-ok"
+check_line "case-alt-ok"
+check_line "pat-unquoted-ok"
+check_line "pat-quoted-ok"
+if grep -qxF "case-bad" "$NORM" || grep -qxF "pat-quoted-bad" "$NORM"; then
+    echo "FAIL : quoted pattern matched a glob"
+    exit 1
+fi
+echo "ok   : quoted patterns stay literal"
+check_line "p=bash.exe d=/usr/bin s=usr/bin/bash.exe ext=/usr/bin/bash"
+check_line "sub=bin neg=.exe len=17"
+check_line "rep=aXbcabc all=aXbcaXbc pre=Aabc suf=abcA amp=ab[b]cabc"
+check_line "cs=ABC,abc,AbC,abC"
+check_line "ind=AbC"
+check_line "multi-case-ok"
 check_line "multi-5"
 check_line "joined-part"
 check "> echo multi-"

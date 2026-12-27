@@ -25,6 +25,12 @@
 - Atama: `x=deger`, `x=$((1+2))`; birden çok atama `a=1 b=2`.
 - Komut öncesi geçici atama: `x=9 komut` yalnız o komut boyunca etkilidir.
 - `$x`, `${x}`, `${#x}`, `${x:-varsayilan}`, `${x-varsayilan}`, `${x:=ata}`, `${x=ata}`, `${x:+alternatif}`, `${x+alternatif}`, `${x:?mesaj}`, `${x?mesaj}`.
+- Dilimleme: `${x:konum}`, `${x:konum:uzunluk}`; konum/uzunluk aritmetik ifadedir, negatif konum ve uzunluk desteklenir (`"${v: -4}"` gibi, iki nokta sonrası boşluk negatif konumu varsayılan değer operatöründen ayırır).
+- Önek/sonek silme: `${x#desen}`, `${x##desen}`, `${x%desen}`, `${x%%desen}` (Bash desen sözdizimi: `*`, `?`, `[a-z]`, `[!...]`, `\` kaçış).
+- Değiştirme: `${x/desen/yeni}`, `${x//desen/yeni}` (tümü), `${x/#desen/yeni}` (baş), `${x/%desen/yeni}` (son); değiştirmede `&` eşleşen metinle değişir.
+- Büyük/küçük harf: `${x^}`, `${x^^}`, `${x,}`, `${x,,}` ve isteğe bağlı desen (`${x^^[a-f]}`); ASCII C locale kuralları.
+- Dolaylı genişletme: `${!ad}` — `ad` değişkeninin değerini değişken adı olarak okur.
+- Desenlerde tırnaklı/kaçışlı glob karakterleri düz karakterdir (`case "$x" in "$p")`, `\*`); tırnaksız genişletmeden gelen glob karakterleri etkindir. Desen işlenenleri sözcük bölmeye uğramaz.
 - Özel parametreler: `$?`, `$#`, `$0`–`$9`, `${10}` gibi çok haneli konumlar, `$@`, `$*`. Tam `"$@"` her parametreyi ayrı alan olarak korur.
 - Aritmetik: `$(( ifade ))`; onluk/onaltılık (`0x..`) sayılar, değişkenler, `$x`/`$1` başvuruları, tekli `+ - ! ~`, `* / %`, `+ -`, `<< >>`, `< <= > >=`, `== !=`, `& ^ |`, `&& ||`, `?:` ve parantezler. Atama, `++/--`, virgül, `**` ve iç içe `$(( ))` yoktur.
 - Komut ikamesi: `$( komut )`, iç içe desteklenir; sondaki satır sonları kırpılır, alt kabukta çalışır. Sözdizimi hatası ikame çıktısına karışmaz (hata konsola yazılır, ikame boş döner, durum 2 olur).
@@ -35,6 +41,7 @@
 - `if koşul; then ...; elif koşul; then ...; else ...; fi`
 - `for ad [in sözcükler...]; do ...; done` (`in` yoksa konum parametrelerini gezer)
 - `while koşul; do ...; done`, `until koşul; do ...; done`
+- `case sözcük in [ ( ] desen [ | desen ]... ) ... ;; ... esac` — desenlerde glob (`*`, `?`, `[...]`, `\` kaçış) desteği; `;;` ve son öğede `;;` isteğe bağlı; gövde boş bırakılabilir. `;&` / `;;&` düşme biçimleri yoktur.
 - Fonksiyonlar: `ad() { ...; }`, `ad() ( ... )`, `function ad { ...; }`, `function ad() { ...; }`. Gövde kaynak metin olarak saklanır ve çağrıda yeniden ayrıştırılır; `$1`.. ve `$#` çağrı argümanlarıdır. Özyineleme sınırı 64'tür.
 - Akış denetimi: `break [n]`, `continue [n]`, `return [n]`, `exit [n]`. `exit` çekirdeği kapatmaz; en üst düzeyde etkileşimli kabukta istemi geri döndürür. `return` fonksiyon veya `source` betiğinden çıkar.
 
@@ -64,7 +71,7 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 
 - Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
 - Gerçek dosya sistemi yok: `cd`, `pwd`, `ls`, `mkdir` yok; yönlendirme dosyaları geçici RAM dosyalarıdır. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
-- Globbing, `case`, `select`, C tarzı `for ((...))`, diziler, `[[ ]]`, aritmetik komut `((...))`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme `${x#...}`/`${x/...}`, dolaylı genişletme yok.
+- Globbing, `select`, C tarzı `for ((...))`, diziler, `[[ ]]`, aritmetik komut `((...))`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
 - `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
 - Komut ikamesi ve boru aşamaları gerçek süreç değil, derin kopyalanmış kabuk durumuyla yalıtılır; büyük çıktılar bellekte tutulur.
@@ -78,6 +85,7 @@ kernel/include/zerox/zbash.h   genel API (create/destroy/eval/status/callback)
 kernel/zbash/zb_internal.h     arena, tampon, alan listesi, durum, AST, prototipler
 kernel/zbash/zb_util.c         arena, zb_buf, zb_fields, değişken/fonksiyon/RAM dosya,
                                yerel kareler, konum parametreleri, konsol yakalama
+kernel/zbash/zb_pat.c          Bash desen eşleme (* ? [...] \), case ve ${x#...} için
 kernel/zbash/zb_parse.c        sözcüksel çözümleyici + özyinelemeli iniş ayrıştırıcı
 kernel/zbash/zb_expand.c       tırnak/genişletme, aritmetik, komut ikamesi, sözcük bölme
 kernel/zbash/zb_exec.c         AST yürütme, borular, alt kabuklar, fonksiyon çağrısı
@@ -89,4 +97,4 @@ Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş b
 
 ## Test
 
-`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı ve sözdizimi hatası sonrası toparlanmayı doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır.
+`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, `printf`, `grep`/`tr`, `source`, komut ikamesi, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, çok satırlı devam istemi, `\` satır devamı ve sözdizimi hatası sonrası toparlanmayı doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır.

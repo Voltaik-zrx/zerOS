@@ -404,11 +404,17 @@ int zb_eval_arith(struct zbash *sh, const char *expr, size_t len, int64_t *out)
 struct exp_ctx {
     struct zbash *sh;
     int split;
+    int pat;          /* pattern mode: quote glob metacharacters from quotes */
     struct zb_fields *out;
     struct zb_buf cur;
     int started;
     int err;
 };
+
+static int exp_pat_meta(char c)
+{
+    return c == '*' || c == '?' || c == '[' || c == ']' || c == '\\';
+}
 
 static void exp_fail(struct exp_ctx *e, const char *msg)
 {
@@ -434,6 +440,27 @@ static void exp_puts(struct exp_ctx *e, const char *s)
     zb_buf_puts(&e->cur, s);
     if (*s != '\0') {
         e->started = 1;
+    }
+}
+
+/* Literal text produced by quotes or escapes: in pattern mode glob
+ * metacharacters stay literal by escaping them for the pattern matcher. */
+static void exp_putc_quoted(struct exp_ctx *e, char c)
+{
+    if (e->pat && exp_pat_meta(c)) {
+        zb_buf_putc(&e->cur, '\\');
+    }
+    zb_buf_putc(&e->cur, c);
+    e->started = 1;
+}
+
+static void exp_puts_quoted(struct exp_ctx *e, const char *s)
+{
+    if (s == NULL) {
+        return;
+    }
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        exp_putc_quoted(e, s[i]);
     }
 }
 
@@ -489,7 +516,11 @@ static void exp_value(struct exp_ctx *e, const char *s, int quoted)
         s = "";
     }
     if (quoted) {
-        exp_puts(e, s);
+        if (e->pat) {
+            exp_puts_quoted(e, s);
+        } else {
+            exp_puts(e, s);
+        }
         e->started = 1;
     } else {
         exp_unquoted_value(e, s, strlen(s));
@@ -513,21 +544,47 @@ static void exp_at_quoted(struct exp_ctx *e)
         return;
     }
     if (n == 1) {
-        exp_puts(e, sh->pos.items[0]);
+        if (e->pat) {
+            exp_puts_quoted(e, sh->pos.items[0]);
+        } else {
+            exp_puts(e, sh->pos.items[0]);
+        }
         e->started = 1;
         return;
     }
-    exp_puts(e, sh->pos.items[0]);
+    if (e->pat) {
+        exp_puts_quoted(e, sh->pos.items[0]);
+    } else {
+        exp_puts(e, sh->pos.items[0]);
+    }
     e->started = 1;
     exp_finish_field(e);
     for (int i = 1; i < n - 1; i++) {
-        char *copy = zb_strdup(sh->pos.items[i]);
-        if (copy == NULL || zb_fields_push(e->out, copy) != 0) {
-            exp_fail(e, "out of memory");
-            return;
+        if (!e->pat) {
+            char *copy = zb_strdup(sh->pos.items[i]);
+            if (copy == NULL || zb_fields_push(e->out, copy) != 0) {
+                exp_fail(e, "out of memory");
+                return;
+            }
+        } else {
+            struct zb_buf t;
+            zb_buf_init(&t);
+            for (const char *q = sh->pos.items[i]; *q != '\0'; q++) {
+                if (exp_pat_meta(*q)) zb_buf_putc(&t, '\\');
+                zb_buf_putc(&t, *q);
+            }
+            char *copy = zb_buf_take(&t, NULL);
+            if (copy == NULL || zb_fields_push(e->out, copy) != 0) {
+                exp_fail(e, "out of memory");
+                return;
+            }
         }
     }
-    exp_puts(e, sh->pos.items[n - 1]);
+    if (e->pat) {
+        exp_puts_quoted(e, sh->pos.items[n - 1]);
+    } else {
+        exp_puts(e, sh->pos.items[n - 1]);
+    }
     e->started = 1;
 }
 
@@ -667,6 +724,396 @@ static void emit_cmdsub_value(struct exp_ctx *e, const char *raw, size_t end,
     kfree(trimmed);
 }
 
+static int adv_expand_pat_range(struct zbash *sh, const char *raw, size_t n,
+                                struct zb_buf *out)
+{
+    char *s = zb_strndup(raw, n);
+    if (s == NULL) {
+        return -1;
+    }
+    int rc = zb_expand_pattern(sh, s, out);
+    kfree(s);
+    return rc;
+}
+
+static int adv_plain_range(struct zbash *sh, const char *raw, size_t n,
+                           struct zb_buf *out)
+{
+    char *s = zb_strndup(raw, n);
+    if (s == NULL) {
+        return -1;
+    }
+    int rc = zb_expand_plain(sh, s, out);
+    kfree(s);
+    return rc;
+}
+
+static int adv_eval_arith(struct zbash *sh, const char *raw, size_t n,
+                          int64_t *out)
+{
+    if (n == 0) {
+        return -1;
+    }
+    char *s = zb_strndup(raw, n);
+    if (s == NULL) {
+        return -1;
+    }
+    int rc = zb_eval_arith(sh, s, n, out);
+    kfree(s);
+    return rc;
+}
+
+static void adv_append_repl(struct zb_buf *out, const char *rep, size_t rlen,
+                            const char *match, size_t mlen)
+{
+    for (size_t i = 0; i < rlen; i++) {
+        if (rep[i] == '&') {
+            zb_buf_putn(out, match, mlen);
+        } else {
+            zb_buf_putc(out, rep[i]);
+        }
+    }
+}
+
+/*
+ * Handle the Bash parameter-expansion operators beyond the basic
+ * `:-`/`:=`/`:+`/`:?` family:
+ *   ${v: offset[:length]}   (negative offset from end, negative length)
+ *   ${v#pat} ${v##pat} ${v%pat} ${v%%pat}
+ *   ${v/pat/rep} ${v//pat/rep} ${v/#pat/rep} ${v/%pat/rep}  (& = match)
+ *   ${v^pat} ${v^^pat} ${v,pat} ${v,,pat}
+ * Pattern operands are expanded with zb_expand_pattern so quoted glob
+ * metacharacters stay literal. Returns 0 on success.
+ */
+static int expand_advanced_param(struct exp_ctx *e, const char *content,
+                                 size_t clen, size_t pos,
+                                 struct zb_buf *val, int is_set, int quoted)
+{
+    struct zbash *sh = e->sh;
+    const char *v = is_set && val->data != NULL ? val->data : "";
+    size_t vlen = is_set ? val->len : 0;
+    char op = content[pos];
+    struct zb_buf out;
+    zb_buf_init(&out);
+
+    if (op == ':') {
+        size_t start = pos + 1;
+        if (start >= clen) {
+            exp_fail(e, "bad substitution");
+            zb_buf_free(&out);
+            return -1;
+        }
+        int depth = 0;
+        size_t colon = clen;
+        for (size_t i = start; i < clen; i++) {
+            char ch = content[i];
+            if (ch == '\\' && i + 1 < clen) {
+                i++;
+                continue;
+            }
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')' && depth > 0) {
+                depth--;
+            } else if (ch == ':' && depth == 0) {
+                colon = i;
+                break;
+            }
+        }
+        int64_t off = 0;
+        int64_t len = 0;
+        if (adv_eval_arith(sh, content + start, colon - start, &off) != 0) {
+            exp_fail(e, "bad arithmetic in substring");
+            zb_buf_free(&out);
+            return -1;
+        }
+        int has_len = colon < clen;
+        if (has_len &&
+            adv_eval_arith(sh, content + colon + 1, clen - colon - 1, &len) != 0) {
+            exp_fail(e, "bad arithmetic in substring length");
+            zb_buf_free(&out);
+            return -1;
+        }
+        int64_t s = off;
+        if (s < 0) {
+            s = (int64_t)vlen + s;
+        }
+        if (s >= 0) {
+            if (s > (int64_t)vlen) {
+                s = (int64_t)vlen;
+            }
+            int64_t end = (int64_t)vlen;
+            if (has_len) {
+                if (len < 0) {
+                    end = (int64_t)vlen + len;
+                } else {
+                    end = s + len;
+                }
+            }
+            if (end > (int64_t)vlen) {
+                end = (int64_t)vlen;
+            }
+            if (end < s) {
+                end = s;
+            }
+            if (end > s) {
+                zb_buf_putn(&out, v + (size_t)s, (size_t)(end - s));
+            }
+        }
+    } else if (op == '#' || op == '%') {
+        int longest = (pos + 1 < clen && content[pos + 1] == op);
+        size_t pstart = pos + (longest ? 2 : 1);
+        struct zb_buf pat;
+        zb_buf_init(&pat);
+        if (adv_expand_pat_range(sh, content + pstart, clen - pstart, &pat) != 0) {
+            zb_buf_free(&pat);
+            zb_buf_free(&out);
+            exp_fail(e, "bad substitution");
+            return -1;
+        }
+        const char *pstr = zb_buf_cstr(&pat);
+        size_t plen = pat.len;
+        size_t k = 0;
+        int found = 0;
+        if (!longest) {
+            for (size_t j = 0; j <= vlen; j++) {
+                const char *suf = (op == '#') ? v : v + vlen - j;
+                if (zb_pat_match_n(pstr, plen, suf, j, 0)) {
+                    k = j;
+                    found = 1;
+                    break;
+                }
+            }
+        } else {
+            for (size_t j = vlen + 1; j-- > 0;) {
+                const char *suf = (op == '#') ? v : v + vlen - j;
+                if (zb_pat_match_n(pstr, plen, suf, j, 0)) {
+                    k = j;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (op == '#') {
+            if (found) {
+                zb_buf_putn(&out, v + k, vlen - k);
+            } else {
+                zb_buf_putn(&out, v, vlen);
+            }
+        } else {
+            if (found) {
+                zb_buf_putn(&out, v, vlen - k);
+            } else {
+                zb_buf_putn(&out, v, vlen);
+            }
+        }
+        zb_buf_free(&pat);
+    } else if (op == '/') {
+        size_t p = pos + 1;
+        int all = 0;
+        char anchor = 0;
+        if (p < clen && content[p] == '/') {
+            all = 1;
+            p++;
+        }
+        if (p < clen && (content[p] == '#' || content[p] == '%')) {
+            anchor = content[p++];
+        }
+        /* Find the delimiter slash between pattern and replacement while
+         * skipping quoted, parenthesised and nested ${...} text. */
+        size_t slash = clen;
+        int pdepth = 0;
+        int bdepth = 0;
+        int sq = 0;
+        int dq = 0;
+        for (size_t i = p; i < clen; i++) {
+            char ch = content[i];
+            if (sq) {
+                if (ch == '\'') sq = 0;
+                continue;
+            }
+            if (dq) {
+                if (ch == '\\' && i + 1 < clen) {
+                    i++;
+                } else if (ch == '"') {
+                    dq = 0;
+                } else if (ch == '$' && i + 1 < clen && content[i + 1] == '(') {
+                    pdepth++;
+                    i++;
+                }
+                continue;
+            }
+            if (ch == '\\' && i + 1 < clen) {
+                i++;
+                continue;
+            }
+            if (ch == '\'') {
+                sq = 1;
+                continue;
+            }
+            if (ch == '"') {
+                dq = 1;
+                continue;
+            }
+            if (ch == '$' && i + 1 < clen && content[i + 1] == '{') {
+                bdepth++;
+                i++;
+                continue;
+            }
+            if (ch == '$' && i + 1 < clen && content[i + 1] == '(') {
+                pdepth++;
+                i++;
+                continue;
+            }
+            if (ch == '(') {
+                pdepth++;
+            } else if (ch == ')' && pdepth > 0) {
+                pdepth--;
+            } else if (ch == '}' && bdepth > 0) {
+                bdepth--;
+            } else if (ch == '/' && pdepth == 0 && bdepth == 0) {
+                slash = i;
+                break;
+            }
+        }
+        struct zb_buf pat;
+        struct zb_buf rep;
+        zb_buf_init(&pat);
+        zb_buf_init(&rep);
+        if (adv_expand_pat_range(sh, content + p, slash - p, &pat) != 0 ||
+            adv_plain_range(sh, content + slash + 1,
+                            slash < clen ? clen - slash - 1 : 0, &rep) != 0) {
+            zb_buf_free(&pat);
+            zb_buf_free(&rep);
+            zb_buf_free(&out);
+            exp_fail(e, "bad substitution");
+            return -1;
+        }
+        const char *pstr = zb_buf_cstr(&pat);
+        size_t plen = pat.len;
+        const char *rstr = zb_buf_cstr(&rep);
+        size_t rlen = rep.len;
+
+        if (anchor == '#') {
+            size_t k = 0;
+            int found = 0;
+            for (size_t j = vlen + 1; j-- > 0;) {
+                if (zb_pat_match_n(pstr, plen, v, j, 0)) {
+                    k = j;
+                    found = 1;
+                    break;
+                }
+            }
+            if (found) {
+                adv_append_repl(&out, rstr, rlen, v, k);
+                zb_buf_putn(&out, v + k, vlen - k);
+            } else {
+                zb_buf_putn(&out, v, vlen);
+            }
+        } else if (anchor == '%') {
+            size_t k = 0;
+            int found = 0;
+            for (size_t j = vlen + 1; j-- > 0;) {
+                if (zb_pat_match_n(pstr, plen, v + vlen - j, j, 0)) {
+                    k = j;
+                    found = 1;
+                    break;
+                }
+            }
+            if (found) {
+                zb_buf_putn(&out, v, vlen - k);
+                adv_append_repl(&out, rstr, rlen, v + vlen - k, k);
+            } else {
+                zb_buf_putn(&out, v, vlen);
+            }
+        } else {
+            size_t i = 0;
+            int done = 0;
+            while (i <= vlen && !done) {
+                size_t match_end = (size_t)-1;
+                for (size_t j = vlen + 1; j-- > i;) {
+                    if (zb_pat_match_n(pstr, plen, v + i, j - i, 0)) {
+                        match_end = j;
+                        break;
+                    }
+                }
+                if (match_end != (size_t)-1) {
+                    zb_buf_putn(&out, v + i, match_end - i);
+                    adv_append_repl(&out, rstr, rlen, v + i, match_end - i);
+                    if (!all) {
+                        zb_buf_putn(&out, v + match_end, vlen - match_end);
+                        done = 1;
+                    } else if (match_end > i) {
+                        i = match_end;
+                        if (i >= vlen) {
+                            done = 1;
+                        }
+                    } else if (i < vlen) {
+                        zb_buf_putc(&out, v[i]);
+                        i++;
+                    } else {
+                        done = 1;
+                    }
+                } else if (i < vlen) {
+                    zb_buf_putc(&out, v[i]);
+                    i++;
+                } else {
+                    done = 1;
+                }
+            }
+        }
+        zb_buf_free(&pat);
+        zb_buf_free(&rep);
+    } else if (op == '^' || op == ',') {
+        int all = (pos + 1 < clen && content[pos + 1] == op);
+        size_t pstart = pos + (all ? 2 : 1);
+        int has_pat = pstart < clen;
+        struct zb_buf pat;
+        zb_buf_init(&pat);
+        if (has_pat &&
+            adv_expand_pat_range(sh, content + pstart, clen - pstart, &pat) != 0) {
+            zb_buf_free(&pat);
+            zb_buf_free(&out);
+            exp_fail(e, "bad substitution");
+            return -1;
+        }
+        const char *pstr = zb_buf_cstr(&pat);
+        size_t plen = pat.len;
+        int touched = 0;
+        for (size_t i = 0; i < vlen; i++) {
+            char c = v[i];
+            int matches = 1;
+            if (has_pat) {
+                matches = zb_pat_match_n(pstr, plen, &c, 1, 0);
+            }
+            char oc = c;
+            if (matches && (all || !touched)) {
+                touched = 1;
+                if (op == '^' && c >= 'a' && c <= 'z') {
+                    oc = (char)(c - 'a' + 'A');
+                } else if (op == ',' && c >= 'A' && c <= 'Z') {
+                    oc = (char)(c - 'A' + 'a');
+                }
+            }
+            zb_buf_putc(&out, oc);
+        }
+        zb_buf_free(&pat);
+    } else {
+        zb_buf_free(&out);
+        exp_fail(e, "bad substitution");
+        return -1;
+    }
+
+    if (out.oom) {
+        zb_buf_free(&out);
+        exp_fail(e, "out of memory");
+        return -1;
+    }
+    exp_value(e, zb_buf_cstr(&out), quoted);
+    zb_buf_free(&out);
+    return e->err ? -1 : 0;
+}
+
 static int expand_param_content(struct exp_ctx *e, const char *raw,
                                 size_t start, size_t end, int quoted)
 {
@@ -688,6 +1135,12 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
             exp_number(e, (int64_t)e->sh->pos.count, quoted);
             return 0;
         }
+    }
+
+    int indirect = 0;
+    if (!want_len && pos < clen && content[pos] == '!') {
+        indirect = 1;
+        pos++;
     }
 
     char name[128];
@@ -722,7 +1175,34 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
         return -1;
     }
 
+    if (indirect) {
+        if (pos != clen || positional || special != '\0' ||
+            !zb_is_name_start(name[0])) {
+            exp_fail(e, "bad substitution");
+            return -1;
+        }
+        const char *refname = zb_var_get(e->sh, name);
+        if (refname == NULL) {
+            exp_value(e, "", quoted);
+            return 0;
+        }
+        if (!zb_is_name_start(refname[0])) {
+            exp_fail(e, "bad substitution");
+            return -1;
+        }
+        for (const char *q = refname + 1; *q != '\0'; q++) {
+            if (!zb_is_name_char(*q)) {
+                exp_fail(e, "bad substitution");
+                return -1;
+            }
+        }
+        const char *iv = zb_var_get(e->sh, refname);
+        exp_value(e, iv != NULL ? iv : "", quoted);
+        return 0;
+    }
+
     int has_op = 0;
+    int advanced = 0;
     char op = '\0';
     const char *def = NULL;
     size_t def_len = 0;
@@ -740,6 +1220,10 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
             op = content[pos];
             def = content + pos + 1;
             def_len = clen - (pos + 1);
+        } else if (content[pos] == '#' || content[pos] == '%' ||
+                   content[pos] == '/' || content[pos] == '^' ||
+                   content[pos] == ',' || content[pos] == ':') {
+            advanced = 1;
         } else {
             exp_fail(e, "bad substitution");
             return -1;
@@ -774,7 +1258,7 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
             break;
         case '@':
         case '*':
-            if (quoted && special == '@' && !has_op) {
+            if (quoted && special == '@' && !has_op && !advanced) {
                 exp_at_quoted(e);
                 zb_buf_free(&val);
                 return 0;
@@ -798,11 +1282,17 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
         }
     }
 
-    if (want_len) {
-        if (has_op) {
+    if (want_len || advanced) {
+        if ((want_len && (has_op || advanced)) || (advanced && has_op)) {
             exp_fail(e, "bad substitution");
             zb_buf_free(&val);
             return -1;
+        }
+        if (advanced) {
+            int rc = expand_advanced_param(e, content, clen, pos, &val,
+                                           is_set, quoted);
+            zb_buf_free(&val);
+            return rc;
         }
         exp_number(e, is_set ? (int64_t)val.len : 0, quoted);
         zb_buf_free(&val);
@@ -1042,8 +1532,8 @@ static void handle_dollar(struct exp_ctx *e, const char *raw, size_t n,
     *pi = i + 1;
 }
 
-static int expand_word(struct zbash *sh, const char *raw, int split,
-                       int keep_empty, struct zb_fields *out)
+static int expand_word_ex(struct zbash *sh, const char *raw, int split,
+                          int keep_empty, int pat, struct zb_fields *out)
 {
     if (split && strcmp(raw, "\"$@\"") == 0) {
         for (int i = 0; i < sh->pos.count; i++) {
@@ -1059,6 +1549,7 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
     struct exp_ctx e;
     e.sh = sh;
     e.split = split;
+    e.pat = pat;
     e.out = out;
     zb_buf_init(&e.cur);
     e.started = keep_empty ? 1 : 0;
@@ -1072,7 +1563,7 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
             i++;
             e.started = 1;
             while (i < n && raw[i] != '\'') {
-                exp_putc(&e, raw[i++]);
+                exp_putc_quoted(&e, raw[i++]);
             }
             if (i < n) i++;
         } else if (c == '"') {
@@ -1082,7 +1573,7 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
                 char d = raw[i];
                 if (d == '\\') {
                     if (i + 1 >= n) {
-                        exp_putc(&e, '\\');
+                        exp_putc_quoted(&e, '\\');
                         i++;
                         break;
                     }
@@ -1091,10 +1582,10 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
                         i += 2;
                     } else if (nx == '$' || nx == '`' || nx == '"' ||
                                nx == '\\') {
-                        exp_putc(&e, nx);
+                        exp_putc_quoted(&e, nx);
                         i += 2;
                     } else {
-                        exp_putc(&e, '\\');
+                        exp_putc_quoted(&e, '\\');
                         i++;
                     }
                     continue;
@@ -1103,7 +1594,7 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
                     handle_dollar(&e, raw, n, &i, 1);
                     continue;
                 }
-                exp_putc(&e, d);
+                exp_putc_quoted(&e, d);
                 i++;
             }
             if (i < n && raw[i] == '"') {
@@ -1112,7 +1603,7 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
         } else if (c == '\\') {
             i++;
             if (i < n) {
-                exp_putc(&e, raw[i++]);
+                exp_putc_quoted(&e, raw[i++]);
             }
         } else if (c == '$') {
             handle_dollar(&e, raw, n, &i, 0);
@@ -1143,14 +1634,14 @@ static int expand_word(struct zbash *sh, const char *raw, int split,
 int zb_expand_fields(struct zbash *sh, const char *raw, int split,
                      struct zb_fields *out)
 {
-    return expand_word(sh, raw, split, split ? 0 : 1, out);
+    return expand_word_ex(sh, raw, split, split ? 0 : 1, 0, out);
 }
 
 int zb_expand_plain(struct zbash *sh, const char *raw, struct zb_buf *out)
 {
     struct zb_fields f;
     zb_fields_init(&f);
-    if (expand_word(sh, raw, 0, 1, &f) != 0) {
+    if (expand_word_ex(sh, raw, 0, 1, 0, &f) != 0) {
         zb_fields_free(&f);
         return -1;
     }
@@ -1159,6 +1650,25 @@ int zb_expand_plain(struct zbash *sh, const char *raw, struct zb_buf *out)
             zb_buf_putc(out, ' ');
         }
         zb_buf_puts(out, f.v[i]);
+    }
+    zb_fields_free(&f);
+    if (out->oom) {
+        console_puts("zbash: out of memory\n");
+        return -1;
+    }
+    return 0;
+}
+
+int zb_expand_pattern(struct zbash *sh, const char *raw, struct zb_buf *out)
+{
+    struct zb_fields f;
+    zb_fields_init(&f);
+    if (expand_word_ex(sh, raw, 0, 1, 1, &f) != 0) {
+        zb_fields_free(&f);
+        return -1;
+    }
+    if (f.n > 0) {
+        zb_buf_puts(out, f.v[0]);
     }
     zb_fields_free(&f);
     if (out->oom) {

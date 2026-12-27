@@ -96,51 +96,131 @@ static int parse_words(char *line, char **argv, int max)
     return argc;
 }
 
-static void run_external(int argc, char **argv)
+static int command_path(const char *cmd, char *path)
 {
-    (void)argc;
-    char path[ZEROS_PATH_MAX];
-    const char *cmd = argv[0];
     if (strchr(cmd, '/') != 0) {
         unsigned long len = strlen(cmd) + 1;
-        if (len > sizeof(path)) {
-            print_error("name too long", cmd, -ZE_NAMETOOLONG);
-            return;
+        if (len > ZEROS_PATH_MAX) {
+            return -ZE_NAMETOOLONG;
         }
         memcpy(path, cmd, len);
     } else {
         unsigned long len = strlen(cmd);
-        if (len + 6 > sizeof(path)) {
-            print_error("name too long", cmd, -ZE_NAMETOOLONG);
-            return;
+        if (len + 6 > ZEROS_PATH_MAX) {
+            return -ZE_NAMETOOLONG;
         }
         memcpy(path, "/bin/", 5);
         memcpy(path + 5, cmd, len + 1);
     }
+    return 0;
+}
 
-    int pid = fork();
-    if (pid < 0) {
-        print_error("fork", cmd, pid);
-        return;
+static void execute_command(int argc, char **argv)
+{
+    int builtin = run_builtin(argc, argv);
+    if (builtin >= 0) {
+        _exit(builtin == 1 ? 0 : builtin);
     }
-    if (pid == 0) {
-        (void)execve(path, argv);
-        puts("sh: ");
-        puts(cmd);
-        puts(": not found\n");
+
+    char path[ZEROS_PATH_MAX];
+    int rc = command_path(argv[0], path);
+    if (rc < 0) {
+        print_error("name too long", argv[0], rc);
         _exit(127);
     }
-    int status = 0;
-    int w = waitpid(pid, &status);
-    if (w < 0) {
-        print_error("waitpid", cmd, w);
-    } else if (status != 0) {
+    (void)execve(path, argv);
+    puts("sh: ");
+    puts(argv[0]);
+    puts(": not found\n");
+    _exit(127);
+}
+
+static void report_status(const char *cmd, int status)
+{
+    if (status != 0) {
         puts("sh: ");
         puts(cmd);
         puts(" exited with status ");
         put_int(status);
         putchar('\n');
     }
+}
+
+static int wait_for_command(int pid, const char *cmd)
+{
+    int status = 0;
+    int w = waitpid(pid, &status);
+    if (w < 0) {
+        print_error("waitpid", cmd, w);
+        return 127;
+    }
+    report_status(cmd, status);
+    return status;
+}
+
+static void run_external(int argc, char **argv)
+{
+    int pid = fork();
+    if (pid < 0) {
+        print_error("fork", argv[0], pid);
+        return;
+    }
+    if (pid == 0) {
+        execute_command(argc, argv);
+    }
+    (void)wait_for_command(pid, argv[0]);
+}
+
+static int run_pipeline(int left_argc, char **left_argv,
+                        int right_argc, char **right_argv)
+{
+    int fds[2];
+    int rc = pipe(fds);
+    if (rc < 0) {
+        print_error("pipe", 0, rc);
+        return 127;
+    }
+
+    int left_pid = fork();
+    if (left_pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        print_error("fork", left_argv[0], left_pid);
+        return 127;
+    }
+    if (left_pid == 0) {
+        if (dup2(fds[1], 1) < 0) {
+            _exit(126);
+        }
+        close(fds[0]);
+        close(fds[1]);
+        execute_command(left_argc, left_argv);
+    }
+
+    int right_pid = fork();
+    if (right_pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        print_error("fork", right_argv[0], right_pid);
+        (void)wait_for_command(left_pid, left_argv[0]);
+        return 127;
+    }
+    if (right_pid == 0) {
+        if (dup2(fds[0], 0) < 0) {
+            _exit(126);
+        }
+        close(fds[0]);
+        close(fds[1]);
+        execute_command(right_argc, right_argv);
+    }
+
+    close(fds[0]);
+    close(fds[1]);
+    int left_status = 0;
+    if (waitpid(left_pid, &left_status) < 0) {
+        print_error("waitpid", left_argv[0], -ZE_CHILD);
+    }
+    return wait_for_command(right_pid, right_argv[0]);
 }
 
 int main(void)
@@ -189,6 +269,25 @@ int main(void)
             continue;
         }
         line[len] = '\0';
+
+        char *pipe_token = strchr(line, '|');
+        if (pipe_token != 0) {
+            if (strchr(pipe_token + 1, '|') != 0) {
+                puts("sh: one pipe per command line is supported\n");
+                continue;
+            }
+            *pipe_token = '\0';
+            char *left_argv[ARGS_MAX];
+            char *right_argv[ARGS_MAX];
+            int left_argc = parse_words(line, left_argv, ARGS_MAX);
+            int right_argc = parse_words(pipe_token + 1, right_argv, ARGS_MAX);
+            if (left_argc <= 0 || right_argc <= 0) {
+                puts("sh: expected a command on both sides of |\n");
+                continue;
+            }
+            (void)run_pipeline(left_argc, left_argv, right_argc, right_argv);
+            continue;
+        }
 
         char *argv[ARGS_MAX];
         int argc = parse_words(line, argv, ARGS_MAX);

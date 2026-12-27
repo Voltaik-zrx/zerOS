@@ -51,16 +51,16 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Salt okunur **Zerofs** initramfs imajı (`scripts/mkzerofs.py` + `scripts/embed_blob.py`), önyüklemede ayrıştırma; `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
 - [x] Görev başına `fds[16]` + `cwd`; başvuru sayımlı `struct file`; fork'ta paylaşılan offset, exec'te korunan fd/cwd; konsol fd 0/1/2
 - [x] Sistem çağrıları: `open`, `close`, `lseek`, `stat`, `getdents`, `chdir`, `getcwd`; `exec`/`execve` ile dosyadan yükleme ve `argc`/`argv` aktarımı; giriş bekleyen konsol okuması `proc_sleep` ile zamanlayıcı dostu
-- [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid`), `/bin/cat`, `/bin/ls`
+- [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv/pipe testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid` ve iki komutlu pipeline), `/bin/cat`, `/bin/ls`
 - [x] ATA PIO sürücüsü (primary bus, IDENTIFY, LBA28 okuma/yazma/flush, anketli) ve MBR bölüm ayrıştırma (2026-12-26); ilk ATA diskin 0x83 bölümündeki Zerofs imajı önyüklemede `/disk`'e bağlanır; `disk`/`disktest` çekirdek komutları, QEMU test diski (`scripts/mkdiskimg.py`)
 - [ ] Mount sistem çağrısı / kullanıcı alanından mount, çoklu bölüm, GPT
 - [ ] `/proc` benzeri bilgi düğümleri
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
 
-### Sonraki küçük aşama — kullanıcı kabuğunda pipeline
+### Sonraki küçük aşama — süreç denetimi temeli
 
-Pipe syscall ve fd uçları hazır; shell parser/çalıştırıcısı henüz pipe kullanmıyor. Önce `/bin/sh` için iki komutlu `cmd1 | cmd2` akışı eklenecek: `pipe` oluşturma, `fork` edilen çocuklarda `dup2`, her süreçte kullanılmayan uçları kapatma, sonra çocukları `waitpid` ile toplama. İki komutlu pipeline, son komutun durum kodu ve descriptor temizliği ring-3 testlerinde doğrulanacak. Kernel pipe değişiklikleri ile kabuk entegrasyonu ayrı commit dilimleri olacak.
+`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Sonraki aşamada sinyal ve process-group/session ABI'si için küçük bir tasarım/test dilimi hazırlanacak; shell job-control ancak sinyal teslimi ve terminal sahibi tanımlandıktan sonra eklenecek.
 
 ## M4 — Sürücüler ve terminal altyapısı
 

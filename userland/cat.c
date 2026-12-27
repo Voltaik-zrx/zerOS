@@ -3,8 +3,28 @@
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        puts("cat: usage: cat FILE...\n");
-        return 1;
+        char buf[512];
+        for (;;) {
+            long n = read(0, buf, sizeof(buf));
+            if (n < 0) {
+                puts("cat: stdin read error ");
+                put_int(n);
+                puts("\n");
+                return 1;
+            }
+            if (n == 0) {
+                return 0;
+            }
+            long off = 0;
+            while (off < n) {
+                long w = write(1, buf + off, (unsigned long)(n - off));
+                if (w <= 0) {
+                    puts("cat: stdout write error\n");
+                    return 1;
+                }
+                off += w;
+            }
+        }
     }
     int status = 0;
     for (int i = 1; i < argc; i++) {

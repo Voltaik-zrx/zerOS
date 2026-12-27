@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Integrate the tested pipe syscall into the user shell. Parse one pipeline at a time, connect adjacent commands with `pipe` and `dup2`, and close unused endpoints in every child and parent path before waiting. Keep this in userland; do not move `zbash` out of the kernel in the same change. Add ring-3 shell tests for a two-command pipeline, pipeline exit status, and descriptor cleanup. Commit each passing slice.
+Prepare a small design and test slice for signal delivery plus process-group/session state. Keep terminal job control out until signal delivery and terminal ownership are defined. Do not move `zbash` out of the kernel in the same change. Add ring-3 tests for signal disposition, delivery, and child cleanup before implementing shell job control. Commit each passing slice.

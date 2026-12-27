@@ -42,6 +42,14 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     sleep 2.5
     printf 'run sh\n'
     sleep 0.4
+    printf 'echo pipeline-ok | cat\n'
+    sleep 0.5
+    printf 'cat /etc/motd | child\n'
+    sleep 0.5
+    for n in 1 2 3 4 5 6 7 8; do
+        printf 'echo pipeline-cleanup | cat\n'
+        sleep 0.12
+    done
     printf 'ls /bin\n'
     sleep 0.2
     printf 'cat /etc/motd\n'
@@ -145,6 +153,16 @@ check "init: ALL TESTS PASSED"
 check "user: pid 1 exited with status 0"
 check "user: started sh as pid "
 check "sh: ZerOS user shell (type 'help' for commands)"
+check "zsh> echo pipeline-ok | cat"
+check "pipeline-ok"
+check "zsh> cat /etc/motd | child"
+check "sh: child exited with status 7"
+if [ "$(tr -d '\r' < "$OUT" | grep -c '^pipeline-cleanup$')" -ne 8 ]; then
+    echo "FAIL : pipeline descriptor cleanup/reuse"
+    exit 1
+else
+    echo "ok   : pipeline descriptor cleanup/reuse"
+fi
 check "zsh> ls /bin"
 check "zsh> cat /etc/motd"
 check "zsh> ls /disk"

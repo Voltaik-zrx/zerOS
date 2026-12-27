@@ -106,6 +106,12 @@ struct zb_ramfile {
     struct zb_ramfile *next;
 };
 
+/* RAM overlay directory (temporary; VFS remains read-only). */
+struct zb_ramdir {
+    char *name;
+    struct zb_ramdir *next;
+};
+
 struct zb_local {
     char *name;
     char *old_value; /* NULL when had_old == 0 */
@@ -135,6 +141,7 @@ struct zbash {
     struct zb_var *vars;
     struct zb_func *funcs;
     struct zb_ramfile *files;
+    struct zb_ramdir *dirs;
     struct zb_frame *frame;
     struct zb_pos pos;
     int last_status;
@@ -167,9 +174,30 @@ void zb_pos_free(struct zb_pos *p);
 struct zb_func *zb_func_find(struct zbash *sh, const char *name);
 int zb_func_set(struct zbash *sh, const char *name, const char *body);
 
-/* RAM files (temporary shell storage), with read-only VFS fallback */
+/* RAM files and directories (temporary shell storage) over read-only VFS */
+enum zb_path_kind {
+    ZB_PATH_NONE = 0,
+    ZB_PATH_RAM_FILE,
+    ZB_PATH_RAM_DIR,
+    ZB_PATH_VFS_FILE,
+    ZB_PATH_VFS_DIR
+};
+
+enum zb_fs_result {
+    ZB_FS_OK = 0,
+    ZB_FS_ERR_NOTFOUND = -1,
+    ZB_FS_ERR_EXISTS = -2,
+    ZB_FS_ERR_ISDIR = -3,
+    ZB_FS_ERR_NOTDIR = -4,
+    ZB_FS_ERR_NOTEMPTY = -5,
+    ZB_FS_ERR_ROFS = -6,
+    ZB_FS_ERR_NOMEM = -7,
+    ZB_FS_ERR_INVAL = -8
+};
+
 struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name);
-struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate);
+int zb_file_open(struct zbash *sh, const char *name, int truncate,
+                 struct zb_ramfile **out);
 int zb_file_putc(struct zb_ramfile *f, char c);
 int zb_file_append(struct zb_ramfile *f, const char *data, size_t len);
 void zb_file_clear(struct zb_ramfile *f);
@@ -177,6 +205,12 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
                   int *is_dir);
 int zb_input_exists(struct zbash *sh, const char *name, int *is_dir);
 int zb_path_resolve(struct zbash *sh, const char *name, char *out, size_t cap);
+enum zb_path_kind zb_path_kind_abs(struct zbash *sh, const char *path);
+int zb_is_dir_abs(struct zbash *sh, const char *path);
+int zb_mkdir(struct zbash *sh, const char *name, int parents);
+int zb_rm(struct zbash *sh, const char *name, int recursive);
+int zb_rmdir(struct zbash *sh, const char *name);
+int zb_touch(struct zbash *sh, const char *name);
 
 /* local variable frames */
 void zb_frame_push(struct zbash *sh);

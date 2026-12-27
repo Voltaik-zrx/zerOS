@@ -949,14 +949,14 @@ static int b_cd(struct zbash *sh, int argc, char **argv)
         return 1;
     }
 
-    struct vfs_node *node = NULL;
-    if (vfs_lookup(vfs_root(), resolved, &node) != 0 || node == NULL) {
+    enum zb_path_kind kind = zb_path_kind_abs(sh, resolved);
+    if (kind == ZB_PATH_NONE) {
         console_puts("bash: cd: ");
         console_puts(target);
         console_puts(": No such file or directory\n");
         return 1;
     }
-    if (node->type != ZDT_DIR) {
+    if (kind != ZB_PATH_RAM_DIR && kind != ZB_PATH_VFS_DIR) {
         console_puts("bash: cd: ");
         console_puts(target);
         console_puts(": Not a directory\n");
@@ -981,6 +981,159 @@ static int b_cd(struct zbash *sh, int argc, char **argv)
         console_putc('\n');
     }
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* RAM/VFS filesystem commands: mkdir / rmdir / rm / touch            */
+/* ------------------------------------------------------------------ */
+
+static const char *fs_error_text(int rc)
+{
+    switch (rc) {
+    case ZB_FS_ERR_NOTFOUND: return "No such file or directory";
+    case ZB_FS_ERR_EXISTS: return "File exists";
+    case ZB_FS_ERR_ISDIR: return "Is a directory";
+    case ZB_FS_ERR_NOTDIR: return "Not a directory";
+    case ZB_FS_ERR_NOTEMPTY: return "Directory not empty";
+    case ZB_FS_ERR_ROFS: return "Read-only file system";
+    case ZB_FS_ERR_NOMEM: return "out of memory";
+    default: return "Invalid argument";
+    }
+}
+
+static void fs_report(const char *prefix, const char *arg, int rc)
+{
+    console_puts(prefix);
+    console_putc('\'');
+    console_puts(arg);
+    console_puts("': ");
+    console_puts(fs_error_text(rc));
+    console_putc('\n');
+}
+
+static int b_mkdir(struct zbash *sh, int argc, char **argv)
+{
+    int parents = 0;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j] != '\0'; j++) {
+            char c = argv[i][j];
+            if (c == 'p') {
+                parents = 1;
+            } else {
+                console_puts("mkdir: invalid option: -");
+                console_putc(c);
+                console_putc('\n');
+                return 1;
+            }
+        }
+        i++;
+    }
+    if (i >= argc) {
+        console_puts("mkdir: missing operand\n");
+        return 1;
+    }
+    int status = 0;
+    for (; i < argc; i++) {
+        int rc = zb_mkdir(sh, argv[i], parents);
+        if (rc != ZB_FS_OK) {
+            fs_report("mkdir: cannot create directory ", argv[i], rc);
+            status = 1;
+        }
+    }
+    return status;
+}
+
+static int b_rmdir(struct zbash *sh, int argc, char **argv)
+{
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "--") == 0) {
+        i++;
+    }
+    if (i >= argc) {
+        console_puts("rmdir: missing operand\n");
+        return 1;
+    }
+    int status = 0;
+    for (; i < argc; i++) {
+        int rc = zb_rmdir(sh, argv[i]);
+        if (rc != ZB_FS_OK) {
+            fs_report("rmdir: failed to remove ", argv[i], rc);
+            status = 1;
+        }
+    }
+    return status;
+}
+
+static int b_rm(struct zbash *sh, int argc, char **argv)
+{
+    int recursive = 0;
+    int force = 0;
+    int i = 1;
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j] != '\0'; j++) {
+            char c = argv[i][j];
+            if (c == 'r' || c == 'R') {
+                recursive = 1;
+            } else if (c == 'f') {
+                force = 1;
+            } else {
+                console_puts("rm: invalid option: -");
+                console_putc(c);
+                console_putc('\n');
+                return 1;
+            }
+        }
+        i++;
+    }
+    if (i >= argc) {
+        if (!force) {
+            console_puts("rm: missing operand\n");
+            return 1;
+        }
+        return 0;
+    }
+    int status = 0;
+    for (; i < argc; i++) {
+        int rc = zb_rm(sh, argv[i], recursive);
+        if (rc == ZB_FS_ERR_NOTFOUND && force) {
+            continue;
+        }
+        if (rc != ZB_FS_OK) {
+            fs_report("rm: cannot remove ", argv[i], rc);
+            status = 1;
+        }
+    }
+    return status;
+}
+
+static int b_touch(struct zbash *sh, int argc, char **argv)
+{
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "--") == 0) {
+        i++;
+    }
+    if (i >= argc) {
+        console_puts("touch: missing operand\n");
+        return 1;
+    }
+    int status = 0;
+    for (; i < argc; i++) {
+        int rc = zb_touch(sh, argv[i]);
+        if (rc != ZB_FS_OK) {
+            fs_report("touch: cannot touch ", argv[i], rc);
+            status = 1;
+        }
+    }
+    return status;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1053,6 +1206,18 @@ int zb_run_builtin(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
     if (strcmp(cmd, "pwd") == 0) {
         return b_pwd(sh, argc, argv);
+    }
+    if (strcmp(cmd, "mkdir") == 0) {
+        return b_mkdir(sh, argc, argv);
+    }
+    if (strcmp(cmd, "rmdir") == 0) {
+        return b_rmdir(sh, argc, argv);
+    }
+    if (strcmp(cmd, "rm") == 0) {
+        return b_rm(sh, argc, argv);
+    }
+    if (strcmp(cmd, "touch") == 0) {
+        return b_touch(sh, argc, argv);
     }
 
     int util = zb_run_util(sh, ctx, argc, argv);

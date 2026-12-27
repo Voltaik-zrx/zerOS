@@ -107,6 +107,17 @@ fi
     sleep 0.20
     printf '%s\n' 'ls /nope'
     sleep 0.15
+    # RAM overlay directories: mkdir/rmdir/rm/touch and read-only VFS rules.
+    printf '%s\n' 'mkdir /work; cd /work; touch note.txt; echo data > note.txt; ls /work'
+    sleep 0.15
+    printf '%s\n' 'mkdir -p /work/sub/deep; touch /work/sub/deep/x.txt; ls /work; cd /work/sub/deep; echo adir=$(pwd); cat x.txt'
+    sleep 0.20
+    printf '%s\n' 'touch /etc/motd; mkdir /etc; cd /work'
+    sleep 0.15
+    printf '%s\n' 'rm /work/sub; rmdir /work; echo errs-ok'
+    sleep 0.15
+    printf '%s\n' 'rm /work/sub/deep/x.txt; rmdir /work/sub/deep; rmdir /work/sub; cd /; rm -r /work; [ ! -e /work ] && echo ramdir-clean'
+    sleep 0.20
     # Interactive line editing, history and read from the console.
     printf 'echo abc'; sleep 0.12
     printf '\033[D\033[D'; sleep 0.08
@@ -257,9 +268,18 @@ check_line "dir3=/etc"
 check_line "rel-test-ok"
 check_line "ram-rel-ok"
 check_line "lab.txt"
-check_line "zbash: /etc: cannot write (is a directory or out of memory)"
+check_line "zbash: /etc: Is a directory"
 check_line "write-dir-rc=1"
 check_line "ls: cannot access '/nope': No such file or directory"
+check_line "note.txt"
+check_line "sub"
+check_line "adir=/work/sub/deep"
+check_line "touch: cannot touch '/etc/motd': Read-only file system"
+check_line "mkdir: cannot create directory '/etc': File exists"
+check_line "rm: cannot remove '/work/sub': Is a directory"
+check_line "rmdir: failed to remove '/work': Directory not empty"
+check_line "errs-ok"
+check_line "ramdir-clean"
 # Interactive editing results.
 check_line "aXbc"
 check_line "ok"

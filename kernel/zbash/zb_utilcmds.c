@@ -713,14 +713,22 @@ static void ls_list_dir(struct zbash *sh, struct vfs_node *dir,
         ls_add(entries, &n, ".", 1, 0);
         ls_add(entries, &n, "..", 1, 0);
     }
-    for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
-        ls_add(entries, &n, c->name, c->type == ZDT_DIR,
-               c->type == ZDT_FILE ? c->size : 0);
+    if (dir != NULL) {
+        for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+            ls_add(entries, &n, c->name, c->type == ZDT_DIR,
+                   c->type == ZDT_FILE ? c->size : 0);
+        }
     }
     for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
         const char *base = NULL;
         if (ls_direct_child(f->name, resolved, &base)) {
             ls_add(entries, &n, base, 0, f->len);
+        }
+    }
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        const char *base = NULL;
+        if (ls_direct_child(d->name, resolved, &base)) {
+            ls_add(entries, &n, base, 1, 0);
         }
     }
     ls_sort(entries, n);
@@ -774,10 +782,13 @@ int zbash_complete_path(struct zbash *sh, const char *word, char *out,
     if (zb_path_resolve(sh, dirword, resolved, sizeof(resolved)) != 0) {
         return 0;
     }
+    if (!zb_is_dir_abs(sh, resolved)) {
+        return 0;
+    }
     struct vfs_node *dir = NULL;
     if (vfs_lookup(vfs_root(), resolved, &dir) != 0 || dir == NULL ||
         dir->type != ZDT_DIR) {
-        return 0;
+        dir = NULL; /* RAM-only directory */
     }
 
     struct ls_entry entries[LS_MAX_ENTRIES];
@@ -785,14 +796,16 @@ int zbash_complete_path(struct zbash *sh, const char *word, char *out,
     size_t blen = strlen(base);
     int show_hidden = (blen > 0 && base[0] == '.');
 
-    for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
-        if (!show_hidden && c->name[0] == '.') {
-            continue;
+    if (dir != NULL) {
+        for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+            if (!show_hidden && c->name[0] == '.') {
+                continue;
+            }
+            if (strncmp(c->name, base, blen) != 0) {
+                continue;
+            }
+            ls_add(entries, &n, c->name, c->type == ZDT_DIR, 0);
         }
-        if (strncmp(c->name, base, blen) != 0) {
-            continue;
-        }
-        ls_add(entries, &n, c->name, c->type == ZDT_DIR, 0);
     }
     for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
         const char *child = NULL;
@@ -806,6 +819,19 @@ int zbash_complete_path(struct zbash *sh, const char *word, char *out,
             continue;
         }
         ls_add(entries, &n, child, 0, f->len);
+    }
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        const char *child = NULL;
+        if (!ls_direct_child(d->name, resolved, &child)) {
+            continue;
+        }
+        if (!show_hidden && child[0] == '.') {
+            continue;
+        }
+        if (strncmp(child, base, blen) != 0) {
+            continue;
+        }
+        ls_add(entries, &n, child, 1, 0);
     }
     if (n == 0) {
         return 0;
@@ -913,7 +939,9 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         struct vfs_node *node = NULL;
         int vfs_ok = vfs_lookup(vfs_root(), resolved, &node) == 0 &&
                      node != NULL;
-        if (vfs_ok && node->type == ZDT_DIR) {
+        enum zb_path_kind kind = zb_path_kind_abs(sh, resolved);
+        int is_dir = kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR;
+        if (is_dir) {
             if (nops > 1) {
                 if (printed) {
                     console_putc('\n');
@@ -921,19 +949,20 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
                 console_puts(arg);
                 console_puts(":\n");
             }
-            ls_list_dir(sh, node, resolved, longfmt, showall, markdirs);
+            struct vfs_node *dirnode =
+                (kind == ZB_PATH_VFS_DIR && vfs_ok) ? node : NULL;
+            ls_list_dir(sh, dirnode, resolved, longfmt, showall, markdirs);
             printed = 1;
             continue;
         }
 
         struct zb_ramfile *rf = zb_file_find(sh, arg);
         uint64_t size = 0;
-        int is_dir = 0;
         int exists = 0;
-        if (rf != NULL) {
+        if (kind == ZB_PATH_RAM_FILE && rf != NULL) {
             exists = 1;
             size = rf->len;
-        } else if (vfs_ok && node->type == ZDT_FILE) {
+        } else if (kind == ZB_PATH_VFS_FILE && vfs_ok) {
             exists = 1;
             size = node->size;
         }

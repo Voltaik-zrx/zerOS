@@ -668,6 +668,97 @@ static struct zb_ramfile *file_find_abs(struct zbash *sh, const char *path)
     return NULL;
 }
 
+static struct zb_ramdir *dir_find_abs(struct zbash *sh, const char *path)
+{
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        if (strcmp(d->name, path) == 0) {
+            return d;
+        }
+    }
+    return NULL;
+}
+
+/* Split a canonical absolute path into a parent directory and final
+ * component. Returns -1 for "/" or malformed paths. */
+static int path_split_parent(const char *path, char *parent, size_t cap,
+                             const char **base)
+{
+    if (path == NULL || path[0] != '/' || path[1] == '\0') {
+        return -1;
+    }
+    const char *last = NULL;
+    for (const char *p = path; *p != '\0'; p++) {
+        if (*p == '/') {
+            last = p;
+        }
+    }
+    if (last == NULL || last[1] == '\0') {
+        return -1;
+    }
+    size_t plen = (size_t)(last - path);
+    if (plen == 0) {
+        if (cap < 2) {
+            return -1;
+        }
+        parent[0] = '/';
+        parent[1] = '\0';
+    } else {
+        if (plen + 1 > cap) {
+            return -1;
+        }
+        memcpy(parent, path, plen);
+        parent[plen] = '\0';
+    }
+    if (base != NULL) {
+        *base = last + 1;
+    }
+    return 0;
+}
+
+static int path_is_direct_child(const char *path, const char *dir)
+{
+    if (strcmp(dir, "/") == 0) {
+        return path[0] == '/' && path[1] != '\0' &&
+               strchr(path + 1, '/') == NULL;
+    }
+    size_t dl = strlen(dir);
+    if (strncmp(path, dir, dl) != 0 || path[dl] != '/') {
+        return 0;
+    }
+    const char *rest = path + dl + 1;
+    return rest[0] != '\0' && strchr(rest, '/') == NULL;
+}
+
+enum zb_path_kind zb_path_kind_abs(struct zbash *sh, const char *path)
+{
+    if (sh == NULL || path == NULL || path[0] != '/') {
+        return ZB_PATH_NONE;
+    }
+    if (file_find_abs(sh, path) != NULL) {
+        return ZB_PATH_RAM_FILE;
+    }
+    if (dir_find_abs(sh, path) != NULL) {
+        return ZB_PATH_RAM_DIR;
+    }
+    struct vfs_node *node = NULL;
+    if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL) {
+        return ZB_PATH_NONE;
+    }
+    if (node->type == ZDT_DIR) {
+        return ZB_PATH_VFS_DIR;
+    }
+    if (node->type == ZDT_FILE) {
+        return ZB_PATH_VFS_FILE;
+    }
+    return ZB_PATH_NONE;
+}
+
+int zb_is_dir_abs(struct zbash *sh, const char *path)
+{
+    enum zb_path_kind k = zb_path_kind_abs(sh, path);
+    return k == ZB_PATH_RAM_DIR || k == ZB_PATH_VFS_DIR;
+}
+
 struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name)
 {
     char path[ZEROS_PATH_MAX];
@@ -705,24 +796,27 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
         return -1;
     }
 
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_NONE) {
+        return -1;
+    }
+    if (kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR) {
+        if (is_dir != NULL) {
+            *is_dir = 1;
+        }
+        return -2;
+    }
+
     const uint8_t *data;
     size_t n;
-    struct zb_ramfile *f = file_find_abs(sh, path);
-    if (f != NULL) {
+    if (kind == ZB_PATH_RAM_FILE) {
+        struct zb_ramfile *f = file_find_abs(sh, path);
         data = (const uint8_t *)(f->data != NULL ? f->data : "");
         n = f->len;
     } else {
         struct vfs_node *node = NULL;
-        if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL) {
-            return -1;
-        }
-        if (node->type == ZDT_DIR) {
-            if (is_dir != NULL) {
-                *is_dir = 1;
-            }
-            return -2;
-        }
-        if (node->type != ZDT_FILE) {
+        if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL ||
+            node->type != ZDT_FILE) {
             return -1;
         }
         data = node->data != NULL ? node->data : (const uint8_t *)"";
@@ -754,55 +848,345 @@ int zb_input_exists(struct zbash *sh, const char *name, int *is_dir)
     if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
         return 0;
     }
-    if (file_find_abs(sh, path) != NULL) {
-        return 1;
-    }
-    struct vfs_node *node = NULL;
-    if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL) {
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_NONE) {
         return 0;
     }
     if (is_dir != NULL) {
-        *is_dir = (node->type == ZDT_DIR);
+        *is_dir = (kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR);
     }
     return 1;
 }
 
-struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate)
+int zb_file_open(struct zbash *sh, const char *name, int truncate,
+                 struct zb_ramfile **out)
 {
-    char path[ZEROS_PATH_MAX];
-    if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
-        return NULL;
+    if (out != NULL) {
+        *out = NULL;
     }
-    struct zb_ramfile *f = file_find_abs(sh, path);
-    if (f != NULL) {
+    char path[ZEROS_PATH_MAX];
+    if (name == NULL || name[0] == '\0' ||
+        zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_RAM_FILE) {
+        struct zb_ramfile *f = file_find_abs(sh, path);
         if (truncate) {
             zb_file_clear(f);
         }
-        return f;
+        if (out != NULL) {
+            *out = f;
+        }
+        return ZB_FS_OK;
+    }
+    if (kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_ISDIR;
     }
 
-    /* Never let a RAM file shadow an existing VFS directory. */
-    struct vfs_node *node = NULL;
-    if (vfs_lookup(vfs_root(), path, &node) == 0 && node != NULL &&
-        node->type == ZDT_DIR) {
-        return NULL;
+    /* A new RAM file needs an existing parent directory. Existing VFS files
+     * may be shadowed by a RAM file, but VFS directories never are. */
+    char parent[ZEROS_PATH_MAX];
+    if (path_split_parent(path, parent, sizeof(parent), NULL) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind pk = zb_path_kind_abs(sh, parent);
+    if (pk == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (pk != ZB_PATH_RAM_DIR && pk != ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_NOTDIR;
     }
 
-    f = (struct zb_ramfile *)kmalloc(sizeof(*f));
+    struct zb_ramfile *f = (struct zb_ramfile *)kmalloc(sizeof(*f));
     if (f == NULL) {
-        return NULL;
+        return ZB_FS_ERR_NOMEM;
     }
     f->name = zb_strdup(path);
     if (f->name == NULL) {
         kfree(f);
-        return NULL;
+        return ZB_FS_ERR_NOMEM;
     }
     f->data = NULL;
     f->len = 0;
     f->cap = 0;
     f->next = sh->files;
     sh->files = f;
-    return f;
+    if (out != NULL) {
+        *out = f;
+    }
+    return ZB_FS_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* RAM directory operations (mkdir / rmdir / rm / touch)              */
+/* ------------------------------------------------------------------ */
+
+static int ramdir_add_abs(struct zbash *sh, const char *path)
+{
+    struct zb_ramdir *d = (struct zb_ramdir *)kmalloc(sizeof(*d));
+    if (d == NULL) {
+        return -1;
+    }
+    d->name = zb_strdup(path);
+    if (d->name == NULL) {
+        kfree(d);
+        return -1;
+    }
+    d->next = sh->dirs;
+    sh->dirs = d;
+    return 0;
+}
+
+static void ramfile_unlink(struct zbash *sh, struct zb_ramfile *victim)
+{
+    struct zb_ramfile **pp = &sh->files;
+    while (*pp != NULL) {
+        if (*pp == victim) {
+            *pp = victim->next;
+            kfree(victim->name);
+            if (victim->data != NULL) {
+                kfree(victim->data);
+            }
+            kfree(victim);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void ramdir_unlink(struct zbash *sh, struct zb_ramdir *victim)
+{
+    struct zb_ramdir **pp = &sh->dirs;
+    while (*pp != NULL) {
+        if (*pp == victim) {
+            *pp = victim->next;
+            kfree(victim->name);
+            kfree(victim);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static int ramdir_is_empty(struct zbash *sh, const char *path)
+{
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (path_is_direct_child(f->name, path)) {
+            return 0;
+        }
+    }
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        if (path_is_direct_child(d->name, path)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void ram_remove_tree(struct zbash *sh, const char *dirpath)
+{
+    for (;;) {
+        struct zb_ramfile *victim = NULL;
+        for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+            if (path_is_direct_child(f->name, dirpath)) {
+                victim = f;
+                break;
+            }
+        }
+        if (victim == NULL) {
+            break;
+        }
+        ramfile_unlink(sh, victim);
+    }
+    for (;;) {
+        char child[ZEROS_PATH_MAX];
+        int found = 0;
+        for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+            if (path_is_direct_child(d->name, dirpath)) {
+                size_t len = strlen(d->name);
+                if (len >= sizeof(child)) {
+                    break;
+                }
+                memcpy(child, d->name, len + 1);
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            break;
+        }
+        ram_remove_tree(sh, child);
+    }
+    struct zb_ramdir *self = dir_find_abs(sh, dirpath);
+    if (self != NULL) {
+        ramdir_unlink(sh, self);
+    }
+}
+
+static int create_missing_parents(struct zbash *sh, const char *path)
+{
+    char prefix[ZEROS_PATH_MAX];
+    size_t plen = 0;
+    prefix[0] = '\0';
+    const char *p = path;
+    while (*p == '/') {
+        p++;
+    }
+    while (*p != '\0') {
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        size_t clen = (size_t)(p - start);
+        if (plen + 1 + clen + 1 > sizeof(prefix)) {
+            return ZB_FS_ERR_INVAL;
+        }
+        prefix[plen++] = '/';
+        memcpy(prefix + plen, start, clen);
+        plen += clen;
+        prefix[plen] = '\0';
+
+        enum zb_path_kind kind = zb_path_kind_abs(sh, prefix);
+        if (kind == ZB_PATH_RAM_FILE || kind == ZB_PATH_VFS_FILE) {
+            return ZB_FS_ERR_NOTDIR;
+        }
+        if (kind == ZB_PATH_NONE) {
+            if (ramdir_add_abs(sh, prefix) != 0) {
+                return ZB_FS_ERR_NOMEM;
+            }
+        }
+        while (*p == '/') {
+            p++;
+        }
+    }
+    return ZB_FS_OK;
+}
+
+int zb_mkdir(struct zbash *sh, const char *name, int parents)
+{
+    char path[ZEROS_PATH_MAX];
+    if (name == NULL || name[0] == '\0' ||
+        zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    if (parents) {
+        return create_missing_parents(sh, path);
+    }
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind != ZB_PATH_NONE) {
+        return ZB_FS_ERR_EXISTS;
+    }
+    char parent[ZEROS_PATH_MAX];
+    if (path_split_parent(path, parent, sizeof(parent), NULL) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind pk = zb_path_kind_abs(sh, parent);
+    if (pk == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (pk != ZB_PATH_RAM_DIR && pk != ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_NOTDIR;
+    }
+    if (ramdir_add_abs(sh, path) != 0) {
+        return ZB_FS_ERR_NOMEM;
+    }
+    return ZB_FS_OK;
+}
+
+int zb_rmdir(struct zbash *sh, const char *name)
+{
+    char path[ZEROS_PATH_MAX];
+    if (name == NULL || name[0] == '\0' ||
+        zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (kind == ZB_PATH_RAM_FILE || kind == ZB_PATH_VFS_FILE) {
+        return ZB_FS_ERR_NOTDIR;
+    }
+    if (kind == ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_ROFS;
+    }
+    if (!ramdir_is_empty(sh, path)) {
+        return ZB_FS_ERR_NOTEMPTY;
+    }
+    struct zb_ramdir *d = dir_find_abs(sh, path);
+    if (d != NULL) {
+        ramdir_unlink(sh, d);
+    }
+    return ZB_FS_OK;
+}
+
+int zb_rm(struct zbash *sh, const char *name, int recursive)
+{
+    char path[ZEROS_PATH_MAX];
+    if (name == NULL || name[0] == '\0' ||
+        zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (kind == ZB_PATH_RAM_FILE) {
+        struct zb_ramfile *f = file_find_abs(sh, path);
+        if (f != NULL) {
+            ramfile_unlink(sh, f);
+        }
+        return ZB_FS_OK;
+    }
+    if (kind == ZB_PATH_RAM_DIR) {
+        if (!recursive) {
+            return ZB_FS_ERR_ISDIR;
+        }
+        ram_remove_tree(sh, path);
+        return ZB_FS_OK;
+    }
+    if (kind == ZB_PATH_VFS_FILE) {
+        return ZB_FS_ERR_ROFS;
+    }
+    /* VFS directory: never delete; without -r report it as a directory. */
+    return recursive ? ZB_FS_ERR_ROFS : ZB_FS_ERR_ISDIR;
+}
+
+int zb_touch(struct zbash *sh, const char *name)
+{
+    char path[ZEROS_PATH_MAX];
+    if (name == NULL || name[0] == '\0' ||
+        zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind kind = zb_path_kind_abs(sh, path);
+    if (kind == ZB_PATH_RAM_FILE) {
+        return ZB_FS_OK;
+    }
+    if (kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_ISDIR;
+    }
+    if (kind == ZB_PATH_VFS_FILE) {
+        return ZB_FS_ERR_ROFS;
+    }
+    char parent[ZEROS_PATH_MAX];
+    if (path_split_parent(path, parent, sizeof(parent), NULL) != 0) {
+        return ZB_FS_ERR_INVAL;
+    }
+    enum zb_path_kind pk = zb_path_kind_abs(sh, parent);
+    if (pk == ZB_PATH_NONE) {
+        return ZB_FS_ERR_NOTFOUND;
+    }
+    if (pk != ZB_PATH_RAM_DIR && pk != ZB_PATH_VFS_DIR) {
+        return ZB_FS_ERR_NOTDIR;
+    }
+    struct zb_ramfile *f = NULL;
+    int rc = zb_file_open(sh, name, 0, &f);
+    if (rc != ZB_FS_OK || f == NULL) {
+        return rc != ZB_FS_OK ? rc : ZB_FS_ERR_NOMEM;
+    }
+    return ZB_FS_OK;
 }
 
 int zb_file_putc(struct zb_ramfile *f, char c)

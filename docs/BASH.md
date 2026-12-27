@@ -18,7 +18,7 @@
 - `!` olumsuzlama; `|` boru hattı (en fazla 32 aşama).
 - `{ ...; }` komut grubu (aynı kabuk durumu), `( ... )` alt kabuk (değişken/fonksiyon/konum değişiklikleri yalıtılır).
 - Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Yazılan dosyalar diskte değil, kabuk belleğinde **RAM dosyası**dır (oturum boyunca yaşar). Okuma önce RAM dosyasına bakar; yoksa salt okunur VFS'den (`/etc/motd`, `/disk/...` gibi mutlak yollar) okur. `cat`/`ls`/`wc`/`grep`/`head` dosya argümanları, `source`/`.` ve `test -e/-f/-r/-d` aynı RAM+VFS katmanını kullanır.
-- Yollar kabuğun geçerli dizinine (`cwd`, başlangıçta `/`) göre çözülür; `.`, `..` ve tekrarlanan `/` sözcüksel olarak normalize edilir (ör. `cd /etc; cat ../readme.txt` → `/readme.txt`). RAM dosya adları kanonik mutlak yoldur; bir RAM dosyası aynı adlı VFS dosyasını gölgeler, VFS dizinini ise gölgeleyemez (`echo x > /etc` hata verir).
+- Yollar kabuğun geçerli dizinine (`cwd`, başlangıçta `/`) göre çözülür; `.`, `..` ve tekrarlanan `/` sözcüksel olarak normalize edilir (ör. `cd /etc; cat ../readme.txt` → `/readme.txt`). RAM dosya ve dizin adları kanonik mutlak yoldur; bir RAM dosyası aynı adlı VFS dosyasını gölgeler, VFS dizinini ise gölgeleyemez (`echo x > /etc` hata verir). Yeni RAM dosyaları yalnız var olan bir dizinin (RAM veya VFS) altında oluşturulabilir.
 - Boru aşamaları ve komut ikameleri çıktıyı konsol yakalama yığınıyla toplar; bu nedenle çekirdek komutlarının (`mem`, `uptime` vb.) `kprintf` çıktısı da boruya/redirections girebilir.
 
 ### Değişkenler ve genişletmeler
@@ -55,9 +55,10 @@
 - `test` / `[` — dize karşılaştırma `= == !=`, sayısal `-eq -ne -lt -le -gt -ge`, tekli `-z -n -e -f -r -d`, mantık `! -a -o` ve parantezler (parantezleri kabuk için tırnaklayın/kaçırın: `\( ... \)`); `-e/-f/-r/-d` RAM ve VFS yollarına bakar.
 - `set` (argümansız değişken listesi, `set -- ...` konum parametreleri), `unset [-v] ad...`, `export ad=deger...` (yalnız kabuk içi değişken; süreç ortamı yok), `local ad[=deger]...`
 - `read [-r] [-p istem] [ad...]` — boru/yönlendirme girdisinden okur; girdi yoksa etkileşimli kabukta klavye/seriden satır okur (`-p` istemi yazar; backspace düzenler, Ctrl+C iptal eder, Ctrl+D boş satırda hata döndürür). Son ad satırın kalanını alır; ad yoksa `REPLY`.
-- `cd [-L|-P] [dizin]` — argümansız `HOME` (başlangıçta `/`), `cd -` önceki dizine (`OLDPWD`, yeni yolu yazar). Yalnız VFS dizinlerine girer; `PWD`/`OLDPWD` güncellenir.
+- `cd [-L|-P] [dizin]` — argümansız `HOME` (başlangıçta `/`), `cd -` önceki dizine (`OLDPWD`, yeni yolu yazar). Var olan RAM veya VFS dizinlerine girer; `PWD`/`OLDPWD` güncellenir.
 - `pwd` — geçerli dizini yazar (`-L`/`-P` kabul edilir).
-- `ls [-l] [-a] [-1] [-F] [yol...]` — VFS dizin çocukları ile o dizin altındaki doğrudan RAM dosyalarını birleştirip sıralar; argümansız `.` dizinini listeler; birden çok argümanda dizin başlığı basar. `-l` boyut/tür, `-a` `.`/`..`, `-F` dizinlere `/` ekler.
+- `ls [-l] [-a] [-1] [-F] [yol...]` — VFS dizin çocukları ile o dizin altındaki doğrudan RAM dosya/dizinlerini birleştirip sıralar; argümansız `.` dizinini listeler; birden çok argümanda dizin başlığı basar. `-l` boyut/tür, `-a` `.`/`..`, `-F` dizinlere `/` ekler. RAM dizinleri VFS ile aynı ad alanını paylaşır ve VFS girdilerini gölgeleyemez.
+- `mkdir [-p] dizin...`, `rmdir dizin...`, `rm [-r|-R] [-f] dosya...`, `touch dosya...` — RAM katmanında dizin/dosya oluşturur, siler, boş dosya açar. `-p` eksik ara dizinleri yaratır (`mkdir -p a/b/c`); `rmdir` yalnız boş RAM dizinini siler; `rm -r` RAM ağacını siler; var olan adlarda `mkdir`/`touch` hata verir, VFS dizin/dosyaları salt okunur olduğundan `rm`/`rmdir`/`touch` onlara dokunamaz.
 - `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
 - Yardımcılar: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `ls`.
 
@@ -78,7 +79,7 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 ## Desteklenmeyenler / sınırlar
 
 - Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
-- Yazma için gerçek dosya sistemi yok: `>`/`>>` yalnız RAM dosyasına yazar, VFS salt okunurdur; RAM dizini, `mkdir`, `rm`, `touch`, `mv`, `cp` yoktur. Var olan VFS dizinleri `cd`/`ls` ile gezilir, RAM dosyaları bu dizinlerin altında görünebilir. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
+- Yazma için gerçek/kalıcı dosya sistemi yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch` yalnız oturumluk RAM katmanına yazar; RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur. VFS salt okunurdur (kök initramfs ve `/disk`); `mv`, `cp`, sembolik bağlantılar yoktur. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
 - Globbing, `select`, diziler, `[[ ]]`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
 - `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
@@ -103,10 +104,10 @@ kernel/shell.c                 satır düzenleyici, geçmiş, sekme tamamlama, �
 kernel/arch/x86_64/keyboard.c  PS/2 scancode → ASCII/ANSI/Ctrl çevirisi
 ```
 
-Ayrıca `zb_util.c` RAM dosyalarını VFS üzerine bir önbellek/katman olarak sunar: yazma RAM dosyasına gider, okuma önce RAM dosyasına, yoksa salt okunur Zerofs/disk VFS'ine bakar.
+Ayrıca `zb_util.c` RAM dosya/dizinlerini VFS üzerine bir önbellek/katman olarak sunar: yazma ve `mkdir`/`rm`/`touch` RAM katmanına gider, okuma önce RAM'e, yoksa salt okunur Zerofs/disk VFS'ine bakar; VFS dizinleri ve dosyaları RAM tarafından gölgelenemez/silinemez.
 
-Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş bitince tek seferde bırakılır. Kalıcı durum `struct zbash` içindedir: değişkenler, fonksiyonlar, RAM dosyaları, konum parametreleri ve akış durumu. İleride kullanıcı alanına taşınırken yalnızca konsol yakalama, RAM dosya ve çekirdek komut geri çağrısı katmanlarının sistem çağrılarıyla değiştirilmesi hedeflenir.
+Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş bitince tek seferde bırakılır. Kalıcı durum `struct zbash` içindedir: değişkenler, fonksiyonlar, RAM dosya ve dizinleri, konum parametreleri ve akış durumu. İleride kullanıcı alanına taşınırken yalnızca konsol yakalama, RAM dosya ve çekirdek komut geri çağrısı katmanlarının sistem çağrılarıyla değiştirilmesi hedeflenir.
 
 ## Test
 
-`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı, sözdizimi hatası sonrası toparlanma, `cd`/`pwd`/`ls` ve göreli yol çözümleme, etkileşimli satır düzenleme/geçmiş/sekme tamamlama ve `read` istemini doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.
+`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı, sözdizimi hatası sonrası toparlanma, `cd`/`pwd`/`ls` ve göreli yol çözümleme, RAM dizinleri (`mkdir -p`, `touch`, `rmdir`, `rm -r` ve VFS salt okunurluk sınırları), etkileşimli satır düzenleme/geçmiş/sekme tamamlama ve `read` istemini doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.

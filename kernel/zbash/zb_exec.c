@@ -44,6 +44,16 @@ static void free_files(struct zb_ramfile *f)
     }
 }
 
+static void free_dirs(struct zb_ramdir *d)
+{
+    while (d != NULL) {
+        struct zb_ramdir *next = d->next;
+        kfree(d->name);
+        kfree(d);
+        d = next;
+    }
+}
+
 struct zbash *zbash_create(void)
 {
     struct zbash *sh = (struct zbash *)kzalloc(sizeof(*sh));
@@ -69,6 +79,7 @@ void zbash_destroy(struct zbash *sh)
     free_vars(sh->vars);
     free_funcs(sh->funcs);
     free_files(sh->files);
+    free_dirs(sh->dirs);
     zb_pos_free(&sh->pos);
     kfree(sh);
 }
@@ -440,12 +451,23 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
             ctx->in_len = len;
             ctx->in_pos = 0;
         } else {
-            struct zb_ramfile *f = zb_file_open(sh, name,
-                                                r->type == ZB_REDIR_OUT);
-            if (f == NULL) {
+            struct zb_ramfile *f = NULL;
+            int frc = zb_file_open(sh, name, r->type == ZB_REDIR_OUT, &f);
+            if (frc != ZB_FS_OK || f == NULL) {
                 console_puts("zbash: ");
                 console_puts(name);
-                console_puts(": cannot write (is a directory or out of memory)\n");
+                console_puts(": ");
+                if (frc == ZB_FS_ERR_ISDIR) {
+                    console_puts("Is a directory\n");
+                } else if (frc == ZB_FS_ERR_NOTFOUND) {
+                    console_puts("No such file or directory\n");
+                } else if (frc == ZB_FS_ERR_NOTDIR) {
+                    console_puts("Not a directory\n");
+                } else if (frc == ZB_FS_ERR_NOMEM) {
+                    console_puts("out of memory\n");
+                } else {
+                    console_puts("Invalid argument\n");
+                }
                 zb_buf_free(&fname);
                 status = 1;
                 goto cleanup;

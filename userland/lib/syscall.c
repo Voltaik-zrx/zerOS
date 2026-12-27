@@ -47,6 +47,11 @@ int fcntl(int fd, int command, long argument)
     return (int)syscall6(SYS_FCNTL, fd, command, argument, 0, 0, 0);
 }
 
+int pipe(int pipefd[2])
+{
+    return (int)syscall6(SYS_PIPE, (long)pipefd, 0, 0, 0, 0, 0);
+}
+
 long lseek(int fd, long offset, int whence)
 {
     return syscall6(SYS_LSEEK, fd, offset, whence, 0, 0, 0);

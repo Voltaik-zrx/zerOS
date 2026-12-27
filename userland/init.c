@@ -286,6 +286,133 @@ int main(void)
     close(fd);
     puts("init: close-on-exec ok\n");
 
+    int pipefd[2];
+    if (pipe((int *)0x1000) != -ZE_FAULT || pipe(pipefd) != 0 ||
+        pipefd[0] < 0 || pipefd[1] < 0 || pipefd[0] == pipefd[1]) {
+        fail("pipe create and user pointer");
+    }
+    if (write(pipefd[1], "hello", 5) != 5 ||
+        read(pipefd[0], buf, 2) != 2 || memcmp(buf, "he", 2) != 0 ||
+        read(pipefd[0], buf, sizeof(buf)) != 3 ||
+        memcmp(buf, "llo", 3) != 0 || lseek(pipefd[0], 0, ZSEEK_SET) != -ZE_SPIPE) {
+        fail("pipe basic transfer");
+    }
+    char advance[ZPIPE_BUF_SIZE - 11];
+    char advance_out[ZPIPE_BUF_SIZE - 11];
+    memset(advance, 'a', sizeof(advance));
+    if (write(pipefd[1], advance, sizeof(advance)) != (long)sizeof(advance) ||
+        read(pipefd[0], advance_out, sizeof(advance_out)) != (long)sizeof(advance_out) ||
+        write(pipefd[1], "abcdefghij", 10) != 10 ||
+        read(pipefd[0], buf, sizeof(buf)) != 6 || memcmp(buf, "abcdef", 6) != 0 ||
+        read(pipefd[0], buf, sizeof(buf)) != 4 || memcmp(buf, "ghij", 4) != 0) {
+        fail("pipe ring wrap");
+    }
+    close(pipefd[1]);
+    if (read(pipefd[0], buf, 1) != 0) {
+        fail("pipe EOF");
+    }
+    close(pipefd[0]);
+
+    if (pipe(pipefd) != 0) {
+        fail("pipe fork setup");
+    }
+    pid = fork();
+    if (pid < 0) {
+        fail("pipe fork");
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        int child_write = dup(pipefd[1]);
+        close(pipefd[1]);
+        if (child_write < 0 || write(child_write, "from child", 10) != 10) {
+            _exit(61);
+        }
+        /* Exit cleanup must drop the last writer and wake the blocked reader. */
+        _exit(0);
+    }
+    close(pipefd[1]);
+    if (read(pipefd[0], buf, sizeof(buf)) != 10 ||
+        memcmp(buf, "from child", 10) != 0 ||
+        read(pipefd[0], buf, 1) != 0) {
+        fail("pipe fork/dup/EOF");
+    }
+    int pipe_status = 0;
+    if (waitpid(pid, &pipe_status) != pid || pipe_status != 0) {
+        fail("pipe child status");
+    }
+    close(pipefd[0]);
+    puts("init: pipe fork/dup/blocking read/EOF ok\n");
+
+    if (pipe(pipefd) != 0) {
+        fail("pipe broken-pipe setup");
+    }
+    close(pipefd[0]);
+    if (write(pipefd[1], "x", 1) != -ZE_PIPE) {
+        fail("pipe broken-pipe error");
+    }
+    close(pipefd[1]);
+
+    if (pipe(pipefd) != 0) {
+        fail("pipe blocked-writer close setup");
+    }
+    pid = fork();
+    if (pid < 0) {
+        fail("pipe blocked-writer fork");
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        char blocked_payload[ZPIPE_BUF_SIZE * 2];
+        memset(blocked_payload, 'b', sizeof(blocked_payload));
+        long wrote = write(pipefd[1], blocked_payload, sizeof(blocked_payload));
+        _exit(wrote > 0 && wrote < (long)sizeof(blocked_payload) ? 0 : 63);
+    }
+    close(pipefd[1]);
+    sleep_ms(20);
+    close(pipefd[0]);
+    pipe_status = 0;
+    if (waitpid(pid, &pipe_status) != pid || pipe_status != 0) {
+        fail("pipe close wakes blocked writer");
+    }
+
+    if (pipe(pipefd) != 0) {
+        fail("pipe backpressure setup");
+    }
+    pid = fork();
+    if (pid < 0) {
+        fail("pipe backpressure fork");
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        char payload[ZPIPE_BUF_SIZE + 1];
+        memset(payload, 'p', sizeof(payload));
+        long wrote = write(pipefd[1], payload, sizeof(payload));
+        close(pipefd[1]);
+        _exit(wrote == (long)sizeof(payload) ? 0 : 62);
+    }
+    close(pipefd[1]);
+    sleep_ms(20);
+    char payload_out[ZPIPE_BUF_SIZE + 1];
+    unsigned long received = 0;
+    while (received < sizeof(payload_out)) {
+        long got = read(pipefd[0], payload_out + received,
+                        sizeof(payload_out) - received);
+        if (got <= 0) {
+            fail("pipe backpressure read");
+        }
+        received += (unsigned long)got;
+    }
+    for (unsigned long i = 0; i < sizeof(payload_out); i++) {
+        if (payload_out[i] != 'p') {
+            fail("pipe backpressure contents");
+        }
+    }
+    pipe_status = 0;
+    if (waitpid(pid, &pipe_status) != pid || pipe_status != 0) {
+        fail("pipe backpressure child");
+    }
+    close(pipefd[0]);
+    puts("init: pipe bounded buffer/backpressure/EPIPE/close-wakeup ok\n");
+
     pid = fork();
     if (pid < 0) {
         fail("fork");

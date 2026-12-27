@@ -12,6 +12,7 @@ int close(int fd);
 int dup(int fd);
 int dup2(int oldfd, int newfd);
 int fcntl(int fd, int command, long argument);
+int pipe(int pipefd[2]);
 long lseek(int fd, long offset, int whence);
 int stat(const char *path, struct zeros_stat *st);
 long getdents(int fd, struct zeros_dirent *buf, unsigned long len);

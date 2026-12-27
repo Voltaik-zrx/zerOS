@@ -27,6 +27,7 @@
 #define SYS_DUP      23
 #define SYS_DUP2     24
 #define SYS_FCNTL    25
+#define SYS_PIPE     26
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
@@ -36,6 +37,7 @@
 #define ZE_2BIG     7
 #define ZE_NOEXEC   8
 #define ZE_BADF     9
+#define ZE_PIPE     32
 #define ZE_CHILD    10
 #define ZE_AGAIN    11
 #define ZE_NOMEM    12
@@ -85,6 +87,9 @@
 #define ZFC_GETFL    3
 #define ZFC_SETFL    4
 #define ZFD_CLOEXEC  0x1
+
+/* Bounded byte capacity of an anonymous pipe. */
+#define ZPIPE_BUF_SIZE 4096
 
 /* lseek() whence. */
 #define ZSEEK_SET 0

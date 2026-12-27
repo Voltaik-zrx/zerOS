@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Implement real blocking interprocess pipes over the existing fd and scheduler interfaces. Define endpoint lifetime, EOF after the last writer closes, broken-pipe behavior after the last reader closes, bounded-buffer backpressure, and scheduler wakeups before adding shell pipeline execution. Add ring-3 tests for fork/dup endpoint inheritance, empty/full buffer blocking, EOF, and endpoint cleanup. Keep each behavior in its own tested commit.
+Integrate the tested pipe syscall into the user shell. Parse one pipeline at a time, connect adjacent commands with `pipe` and `dup2`, and close unused endpoints in every child and parent path before waiting. Keep this in userland; do not move `zbash` out of the kernel in the same change. Add ring-3 shell tests for a two-command pipeline, pipeline exit status, and descriptor cleanup. Commit each passing slice.

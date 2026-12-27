@@ -42,6 +42,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] PID 1 gömülü `init` (fork/exec/wait/brk/mmap/sleep/zamanlayıcı öncelik testleri) ve `child`; `init`/`run`/`ps` çekirdek komutları
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
+- [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
 - [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi
 
 ## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
@@ -53,13 +54,13 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid`), `/bin/cat`, `/bin/ls`
 - [x] ATA PIO sürücüsü (primary bus, IDENTIFY, LBA28 okuma/yazma/flush, anketli) ve MBR bölüm ayrıştırma (2026-12-26); ilk ATA diskin 0x83 bölümündeki Zerofs imajı önyüklemede `/disk`'e bağlanır; `disk`/`disktest` çekirdek komutları, QEMU test diski (`scripts/mkdiskimg.py`)
 - [ ] Mount sistem çağrısı / kullanıcı alanından mount, çoklu bölüm, GPT
-- [ ] Gerçek bloklanan süreçler arası `pipe`, `/proc` benzeri bilgi düğümleri
+- [ ] `/proc` benzeri bilgi düğümleri
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
 
-### Sonraki küçük aşama — pipe altyapısı
+### Sonraki küçük aşama — kullanıcı kabuğunda pipeline
 
-`dup`/`dup2`/`fcntl` artık mevcut fd nesnelerini paylaşabiliyor. Bir sonraki kod değişikliği pipe nesnesi ve iki endpoint olacak; shell parser/boru yürütmesi bu aşamaya eklenmeyecek. Önce şu davranışlar test edilecek: sınırlı tampon doluyken yazanın scheduler üzerinden beklemesi, boş tamponda okuyanın beklemesi, son writer kapanınca EOF, son reader kapanınca `EPIPE`, `fork`/`dup` ile endpoint referanslarının doğru sayılması ve son endpoint kapanınca pipe belleğinin bırakılması. Her davranış ayrı değişiklik-test-commit döngüsünde ilerleyecek.
+Pipe syscall ve fd uçları hazır; shell parser/çalıştırıcısı henüz pipe kullanmıyor. Önce `/bin/sh` için iki komutlu `cmd1 | cmd2` akışı eklenecek: `pipe` oluşturma, `fork` edilen çocuklarda `dup2`, her süreçte kullanılmayan uçları kapatma, sonra çocukları `waitpid` ile toplama. İki komutlu pipeline, son komutun durum kodu ve descriptor temizliği ring-3 testlerinde doğrulanacak. Kernel pipe değişiklikleri ile kabuk entegrasyonu ayrı commit dilimleri olacak.
 
 ## M4 — Sürücüler ve terminal altyapısı
 

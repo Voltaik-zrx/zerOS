@@ -45,6 +45,7 @@ struct task {
     int quantum;
     int wait_pid;
     int orphaned;
+    const void *wait_channel;
     uint32_t wake_tick;
     uint64_t cr3;
     uint8_t *kstack_base;
@@ -970,6 +971,39 @@ int proc_fd_fcntl(int fd, int command, long argument)
         return 0;
     default:
         return -ZE_INVAL;
+    }
+}
+
+void proc_block_on(const void *channel)
+{
+    if (current == NULL || channel == NULL) {
+        return;
+    }
+    __asm__ volatile("cli" ::: "memory");
+    current->wake_tick = 0;
+    current->wait_channel = channel;
+    current->state = TASK_SLEEPING;
+    schedule();
+    current->wait_channel = NULL;
+    __asm__ volatile("sti" ::: "memory");
+}
+
+void proc_wake_channel(const void *channel)
+{
+    if (channel == NULL) {
+        return;
+    }
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state == TASK_SLEEPING && t->wait_channel == channel) {
+            t->wait_channel = NULL;
+            t->state = TASK_RUNNABLE;
+        }
+    }
+    if (flags & (1ULL << 9)) {
+        __asm__ volatile("sti" ::: "memory");
     }
 }
 

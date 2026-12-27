@@ -39,6 +39,7 @@ C_SOURCES := \
 	kernel/fs/vfs.c \
 	kernel/fs/zerofs.c \
 	kernel/fs/file.c \
+	kernel/fs/pipe.c \
 	kernel/proc/proc.c \
 	kernel/proc/elf.c \
 	kernel/proc/syscall.c \

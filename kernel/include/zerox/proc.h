@@ -36,6 +36,10 @@ int proc_fd_close(int fd);
 int proc_fd_dup(int fd, int minimum);
 int proc_fd_dup2(int oldfd, int newfd);
 int proc_fd_fcntl(int fd, int command, long argument);
+void proc_block_on(const void *channel);
+void proc_wake_channel(const void *channel);
+int copy_from_user(void *dst, uint64_t uaddr, size_t n);
+int copy_to_user(uint64_t uaddr, const void *src, size_t n);
 struct vfs_node *proc_cwd_node(void);
 int proc_chdir_node(struct vfs_node *node);
 

@@ -12,6 +12,7 @@
 #include <zerox/vmm.h>
 #include <zerox/vfs.h>
 #include <zerox/file.h>
+#include <zerox/pipe.h>
 #include <zerox/console.h>
 #include <zerox/keyboard.h>
 #include <zerox/serial.h>
@@ -193,6 +194,9 @@ static int64_t sys_read(int fd, uint64_t buf, size_t len)
     if (f->type == FILE_TYPE_CONSOLE) {
         return console_read_user(buf, len);
     }
+    if (f->type == FILE_TYPE_PIPE_READ) {
+        return pipe_read_user(f, buf, len);
+    }
     if (f->type != FILE_TYPE_NODE) {
         return -ZE_INVAL;
     }
@@ -237,6 +241,9 @@ static int64_t sys_write(int fd, uint64_t buf, size_t len)
     }
     if (f->type == FILE_TYPE_CONSOLE) {
         return console_write_user(buf, len);
+    }
+    if (f->type == FILE_TYPE_PIPE_WRITE) {
+        return pipe_write_user(f, buf, len);
     }
     if (f->type != FILE_TYPE_NODE) {
         return -ZE_INVAL;
@@ -289,6 +296,35 @@ static int64_t sys_open(const char *path, int flags)
         return fd;
     }
     return fd;
+}
+
+static int64_t sys_pipe(uint64_t user_fds)
+{
+    struct file *read_file = NULL;
+    struct file *write_file = NULL;
+    int rc = pipe_create(&read_file, &write_file);
+    if (rc != 0) {
+        return rc;
+    }
+    int read_fd = proc_fd_install(read_file);
+    if (read_fd < 0) {
+        file_put(read_file);
+        file_put(write_file);
+        return read_fd;
+    }
+    int write_fd = proc_fd_install(write_file);
+    if (write_fd < 0) {
+        proc_fd_close(read_fd);
+        file_put(write_file);
+        return write_fd;
+    }
+    int pair[2] = { read_fd, write_fd };
+    if (copy_to_user(user_fds, pair, sizeof(pair)) != 0) {
+        proc_fd_close(read_fd);
+        proc_fd_close(write_fd);
+        return -ZE_FAULT;
+    }
+    return 0;
 }
 
 static int64_t sys_lseek(int fd, int64_t off, int whence)
@@ -599,6 +635,9 @@ void syscall_dispatch(struct regs *r)
         } else {
             ret = proc_fd_fcntl((int)a1, (int)a2, (long)a3);
         }
+        break;
+    case SYS_PIPE:
+        ret = sys_pipe(a1);
         break;
     default:
         (void)a5;

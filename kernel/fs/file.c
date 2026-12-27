@@ -1,6 +1,7 @@
 #include <zerox/file.h>
 #include <zerox/vfs.h>
 #include <zerox/kheap.h>
+#include <zerox/pipe.h>
 
 struct file *file_alloc_node(struct vfs_node *node, int flags)
 {
@@ -51,6 +52,9 @@ void file_put(struct file *f)
         f->refs--;
     }
     if (f->refs == 0) {
+        if (f->type == FILE_TYPE_PIPE_READ || f->type == FILE_TYPE_PIPE_WRITE) {
+            pipe_file_release(f);
+        }
         kfree(f);
     }
 }

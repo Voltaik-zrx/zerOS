@@ -28,11 +28,17 @@
 #define SYS_DUP2     24
 #define SYS_FCNTL    25
 #define SYS_PIPE     26
+#define SYS_KILL     27
+#define SYS_SIGACTION 28
+#define SYS_GETPGID  29
+#define SYS_SETPGID  30
+#define SYS_SETSID   31
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
 #define ZE_PERM     1
 #define ZE_NOENT    2
+#define ZE_SRCH     3
 #define ZE_IO       5
 #define ZE_2BIG     7
 #define ZE_NOEXEC   8
@@ -90,6 +96,21 @@
 
 /* Bounded byte capacity of an anonymous pipe. */
 #define ZPIPE_BUF_SIZE 4096
+
+/* Initial process-control signal ABI: default/ignore dispositions only. */
+#define ZNSIG       32
+#define ZSIG_DFL    0
+#define ZSIG_IGN    1
+#define ZSIGKILL    9
+#define ZSIGSTOP    19
+#define ZSIGTERM    15
+
+struct zeros_sigaction {
+    unsigned long handler;
+    unsigned long mask;
+    unsigned int flags;
+    unsigned int reserved;
+};
 
 /* lseek() whence. */
 #define ZSEEK_SET 0

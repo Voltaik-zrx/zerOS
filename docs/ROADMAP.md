@@ -43,7 +43,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
 - [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
-- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi
+- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (ilk ABI dilimi tamamlandı: `kill`, default/ignore `sigaction`, `getpgid`/`setpgid`/`setsid`; user handler, grup sinyali ve terminal job control eksik)
 
 ## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
 
@@ -60,7 +60,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 
 ### Sonraki küçük aşama — süreç denetimi temeli
 
-`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Sonraki aşamada sinyal ve process-group/session ABI'si için küçük bir tasarım/test dilimi hazırlanacak; shell job-control ancak sinyal teslimi ve terminal sahibi tanımlandıktan sonra eklenecek.
+`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Ring-3 testli ilk süreç denetimi dilimi `kill` ile default/ignore disposition ve temel process-group/session çağrılarını sağlıyor. Sırada user handler frame'i, pending signal/wakeup semantiği ve grup sinyali var; terminal sahibi tanımlanmadan shell job-control eklenmeyecek.
 
 ## M4 — Sürücüler ve terminal altyapısı
 

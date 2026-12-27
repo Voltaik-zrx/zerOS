@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Prepare a small design and test slice for signal delivery plus process-group/session state. Keep terminal job control out until signal delivery and terminal ownership are defined. Do not move `zbash` out of the kernel in the same change. Add ring-3 tests for signal disposition, delivery, and child cleanup before implementing shell job control. Commit each passing slice.
+Signal defaults/ignore, PID-directed `kill`, and process-group/session syscalls have a ring-3 tested first slice. Next implement caught user handlers with a safe return frame plus pending signal/wakeup behavior and group delivery. Keep terminal job control out until terminal ownership is defined. Do not move `zbash` out of the kernel in the same change. Commit each passing slice.

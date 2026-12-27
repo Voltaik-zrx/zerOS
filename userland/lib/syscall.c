@@ -97,6 +97,33 @@ int waitpid(int pid, int *status)
     return (int)syscall6(SYS_WAITPID, pid, (long)status, 0, 0, 0, 0);
 }
 
+int kill(int pid, int sig)
+{
+    return (int)syscall6(SYS_KILL, pid, sig, 0, 0, 0, 0);
+}
+
+int sigaction(int sig, const struct zeros_sigaction *action,
+              struct zeros_sigaction *old_action)
+{
+    return (int)syscall6(SYS_SIGACTION, sig, (long)action,
+                         (long)old_action, 0, 0, 0);
+}
+
+int getpgid(int pid)
+{
+    return (int)syscall6(SYS_GETPGID, pid, 0, 0, 0, 0, 0);
+}
+
+int setpgid(int pid, int pgid)
+{
+    return (int)syscall6(SYS_SETPGID, pid, pgid, 0, 0, 0, 0);
+}
+
+int setsid(void)
+{
+    return (int)syscall6(SYS_SETSID, 0, 0, 0, 0, 0, 0);
+}
+
 void _exit(int status)
 {
     syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);

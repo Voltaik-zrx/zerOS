@@ -639,6 +639,43 @@ void syscall_dispatch(struct regs *r)
     case SYS_PIPE:
         ret = sys_pipe(a1);
         break;
+    case SYS_KILL:
+        ret = (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL)
+            ? -ZE_INVAL : proc_kill((int)a1, (int)a2);
+        break;
+    case SYS_SIGACTION: {
+        struct zeros_sigaction action;
+        struct zeros_sigaction old_action;
+        const struct zeros_sigaction *action_ptr = NULL;
+        if (a2 != 0) {
+            if (copy_from_user(&action, a2, sizeof(action)) != 0) {
+                ret = -ZE_FAULT;
+                break;
+            }
+            action_ptr = &action;
+        }
+        ret = (a1 > 0x7FFFFFFFULL)
+            ? -ZE_INVAL
+            : proc_sigaction((int)a1, NULL, a3 ? &old_action : NULL);
+        if (ret == 0 && a3 != 0 &&
+            copy_to_user(a3, &old_action, sizeof(old_action)) != 0) {
+            ret = -ZE_FAULT;
+        }
+        if (ret == 0 && action_ptr != NULL) {
+            ret = proc_sigaction((int)a1, action_ptr, NULL);
+        }
+        break;
+    }
+    case SYS_GETPGID:
+        ret = a1 > 0x7FFFFFFFULL ? -ZE_INVAL : proc_getpgid((int)a1);
+        break;
+    case SYS_SETPGID:
+        ret = (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL)
+            ? -ZE_INVAL : proc_setpgid((int)a1, (int)a2);
+        break;
+    case SYS_SETSID:
+        ret = proc_setsid();
+        break;
     default:
         (void)a5;
         (void)a6;

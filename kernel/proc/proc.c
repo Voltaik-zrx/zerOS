@@ -39,6 +39,8 @@ enum task_state {
 struct task {
     int pid;
     int ppid;
+    int pgid;
+    int sid;
     enum task_state state;
     int is_user;
     int exit_code;
@@ -58,6 +60,7 @@ struct task {
     struct file *fds[ZEROS_MAX_FDS];
     uint32_t fd_flags[ZEROS_MAX_FDS];
     struct vfs_node *cwd;
+    struct zeros_sigaction sigactions[ZNSIG];
     char name[16];
 };
 
@@ -116,6 +119,8 @@ void proc_init(void)
     current = &tasks[0];
     current->pid = 0;
     current->ppid = 0;
+    current->pgid = 0;
+    current->sid = 0;
     current->state = TASK_RUNNING;
     current->is_user = 0;
     current->cr3 = vmm_kernel_pml4();
@@ -153,6 +158,10 @@ static struct task *prepare_task_slot(const char *name, uint64_t cr3,
         next_pid = 1;
     }
     t->ppid = current ? current->pid : 0;
+    t->pgid = (current == NULL || current->pid == 0)
+        ? t->pid : current->pgid;
+    t->sid = (current == NULL || current->pid == 0)
+        ? t->pid : current->sid;
     t->state = TASK_RUNNABLE;
     t->is_user = 1;
     t->cr3 = cr3;
@@ -571,10 +580,14 @@ int proc_fork(struct regs *r)
         return -ZE_AGAIN;
     }
     child->ppid = current->pid;
+    child->pgid = current->pgid;
+    child->sid = current->sid;
     child->cwd = current->cwd;
     child->brk_start = current->brk_start;
     child->brk_cur = current->brk_cur;
     child->mmap_next = current->mmap_next;
+    memcpy(child->sigactions, current->sigactions,
+           sizeof(child->sigactions));
     for (int i = 0; i < ZEROS_MAX_FDS; i++) {
         if (current->fds[i] != NULL) {
             child->fds[i] = current->fds[i];
@@ -718,6 +731,117 @@ int proc_getpid(void)
 int proc_getppid(void)
 {
     return current ? current->ppid : -1;
+}
+
+static int process_control_visible(const struct task *t)
+{
+    return t != NULL && (t == current || t->ppid == current->pid ||
+                         t->sid == current->sid);
+}
+
+int proc_getpgid(int pid)
+{
+    struct task *t = (pid == 0) ? current : find_task(pid);
+    if (!process_control_visible(t) || t->state == TASK_ZOMBIE) {
+        return -ZE_SRCH;
+    }
+    return t->pgid;
+}
+
+int proc_setpgid(int pid, int pgid)
+{
+    struct task *t = (pid == 0) ? current : find_task(pid);
+    if (t == NULL || (t != current && t->ppid != current->pid) ||
+        t->sid != current->sid || t->state == TASK_ZOMBIE) {
+        return -ZE_PERM;
+    }
+    if (pgid == 0) {
+        pgid = t->pid;
+    }
+    if (pgid != t->pid) {
+        struct task *group = find_task(pgid);
+        if (group == NULL || group->state == TASK_ZOMBIE ||
+            group->sid != t->sid ||
+            (group->pgid != pgid && group != t)) {
+            return -ZE_PERM;
+        }
+    }
+    t->pgid = pgid;
+    return 0;
+}
+
+int proc_setsid(void)
+{
+    if (current == NULL || current->pid == 0 || current->pgid == current->pid) {
+        return -ZE_PERM;
+    }
+    current->sid = current->pid;
+    current->pgid = current->pid;
+    return current->sid;
+}
+
+int proc_sigaction(int sig, const struct zeros_sigaction *action,
+                   struct zeros_sigaction *old_action)
+{
+    if (current == NULL || !current->is_user || sig <= 0 || sig >= ZNSIG ||
+        sig == 9 || sig == 19) {
+        return -ZE_INVAL;
+    }
+    if (action != NULL && action->handler != ZSIG_DFL &&
+        action->handler != ZSIG_IGN) {
+        return -ZE_NOSYS;
+    }
+    if (action != NULL && (action->mask != 0 || action->flags != 0 ||
+                           action->reserved != 0)) {
+        return -ZE_INVAL;
+    }
+    if (old_action != NULL) {
+        *old_action = current->sigactions[sig];
+    }
+    if (action != NULL) {
+        current->sigactions[sig] = *action;
+    }
+    return 0;
+}
+
+int proc_kill(int pid, int sig)
+{
+    if (current == NULL || !current->is_user || pid <= 0 || sig < 0 ||
+        sig >= ZNSIG) {
+        return -ZE_INVAL;
+    }
+    struct task *t = find_task(pid);
+    if (!process_control_visible(t) || t->pid == 0) {
+        return -ZE_PERM;
+    }
+    if (sig == 0) {
+        return 0;
+    }
+    if (t->sigactions[sig].handler == ZSIG_IGN) {
+        return 0;
+    }
+    if (t == current) {
+        terminate_current(128 + sig);
+    }
+    /* A non-current target is stopped at a scheduler boundary: make it a
+     * zombie and leave its stack/address space for waitpid to reclaim. */
+    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
+        if (t->fds[i] != NULL) {
+            file_put(t->fds[i]);
+            t->fds[i] = NULL;
+        }
+    }
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_UNUSED && tasks[i].pid != t->pid &&
+            tasks[i].ppid == t->pid) {
+            tasks[i].ppid = 0;
+            tasks[i].orphaned = 1;
+        }
+    }
+    t->exit_code = 128 + sig;
+    t->state = TASK_ZOMBIE;
+    wake_parent(t);
+    return 0;
 }
 
 void proc_yield(void)

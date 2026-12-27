@@ -6,6 +6,7 @@
 struct regs;
 struct vfs_node;
 struct file;
+struct zeros_sigaction;
 
 void proc_init(void);
 
@@ -21,6 +22,12 @@ void proc_user_exception(struct regs *r) __attribute__((noreturn));
 
 int proc_getpid(void);
 int proc_getppid(void);
+int proc_kill(int pid, int sig);
+int proc_sigaction(int sig, const struct zeros_sigaction *action,
+                   struct zeros_sigaction *old_action);
+int proc_getpgid(int pid);
+int proc_setpgid(int pid, int pgid);
+int proc_setsid(void);
 void proc_yield(void);
 void proc_sleep(uint32_t ms);
 uint32_t proc_sleep_ms_to_ticks(uint32_t ms);

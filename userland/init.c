@@ -577,6 +577,69 @@ int main(void)
     }
     puts("init: orphan child reparented for cleanup\n");
 
+    int original_pgid = getpgid(0);
+    if (original_pgid < 0 || setpgid(0, 0) != 0 ||
+        getpgid(0) != getpid()) {
+        fail("process group setup");
+    }
+    pid = fork();
+    if (pid < 0) {
+        fail("fork setsid child");
+    }
+    if (pid == 0) {
+        int sid = setsid();
+        _exit(sid == getpid() && getpgid(0) == getpid() ? 0 : 41);
+    }
+    st = 0;
+    if (waitpid(pid, &st) != pid || st != 0) {
+        fail("setsid child");
+    }
+    puts("init: process group/session setup ok\n");
+
+    struct zeros_sigaction ignore_term = {
+        .handler = ZSIG_IGN,
+        .mask = 0,
+        .flags = 0,
+        .reserved = 0
+    };
+    struct zeros_sigaction old_term;
+    if (sigaction(ZSIGTERM,
+                  (const struct zeros_sigaction *)(unsigned long)0x100000,
+                  0) != -ZE_FAULT) {
+        fail("sigaction user pointer validation");
+    }
+    if (sigaction(ZSIGTERM, &ignore_term, &old_term) != 0) {
+        fail("sigaction ignore");
+    }
+    pid = fork();
+    if (pid < 0) {
+        fail("fork ignored signal");
+    }
+    if (pid == 0) {
+        sleep_ms(300);
+        _exit(23);
+    }
+    if (kill(pid, ZSIGTERM) != 0 || waitpid(pid, &st) != pid || st != 23) {
+        fail("ignored signal disposition");
+    }
+    if (sigaction(ZSIGTERM, &old_term, 0) != 0) {
+        fail("sigaction restore");
+    }
+
+    pid = fork();
+    if (pid < 0) {
+        fail("fork default signal");
+    }
+    if (pid == 0) {
+        sleep_ms(1000);
+        _exit(24);
+    }
+    if (kill(pid, ZSIGTERM) != 0 || waitpid(pid, &st) != pid ||
+        st != 128 + ZSIGTERM) {
+        fail("default signal delivery/cleanup");
+    }
+    puts("init: signal disposition/delivery/cleanup ok\n");
+
     puts("init: ALL TESTS PASSED\n");
     return 0;
 }

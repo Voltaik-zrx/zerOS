@@ -722,7 +722,12 @@ int proc_exec(struct regs *r, const char *path,
 int proc_waitpid(int pid, int *status)
 {
     for (;;) {
+        uint64_t flags;
+        __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
         if (proc_signal_pending()) {
+            if (flags & (1ULL << 9)) {
+                __asm__ volatile("sti" ::: "memory");
+            }
             return -ZE_INTR;
         }
         struct task *child = NULL;
@@ -749,12 +754,17 @@ int proc_waitpid(int pid, int *status)
             if (status != NULL) {
                 *status = code;
             }
+            if (flags & (1ULL << 9)) {
+                __asm__ volatile("sti" ::: "memory");
+            }
             return cpid;
         }
         if (!match_exists) {
+            if (flags & (1ULL << 9)) {
+                __asm__ volatile("sti" ::: "memory");
+            }
             return -ZE_CHILD;
         }
-        __asm__ volatile("cli" ::: "memory");
         current->wake_tick = 0;
         current->wait_pid = pid;
         current->state = TASK_SLEEPING;
@@ -1041,15 +1051,19 @@ uint32_t proc_sleep_ms_to_ticks(uint32_t ms)
 
 void proc_sleep(uint32_t ms)
 {
-    if (proc_signal_pending()) {
-        return;
-    }
     uint32_t wait_ticks = proc_sleep_ms_to_ticks(ms);
     if (wait_ticks == 0) {
         proc_yield();
         return;
     }
-    __asm__ volatile("cli" ::: "memory");
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    if (proc_signal_pending()) {
+        if (flags & (1ULL << 9)) {
+            __asm__ volatile("sti" ::: "memory");
+        }
+        return;
+    }
     current->wake_tick = timer_ticks() + wait_ticks;
     current->state = TASK_SLEEPING;
     schedule();
@@ -1279,10 +1293,14 @@ int proc_block_on(const void *channel)
     if (current == NULL || channel == NULL) {
         return 0;
     }
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
     if (proc_signal_pending()) {
+        if (flags & (1ULL << 9)) {
+            __asm__ volatile("sti" ::: "memory");
+        }
         return -ZE_INTR;
     }
-    __asm__ volatile("cli" ::: "memory");
     current->wake_tick = 0;
     current->wait_channel = channel;
     current->state = TASK_SLEEPING;

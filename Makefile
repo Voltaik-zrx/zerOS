@@ -11,7 +11,9 @@ ISODIR  := $(BUILD)/isodir
 KERNEL  := $(BUILD)/zerox.elf
 ISO     := $(BUILD)/zeros.iso
 DISKIMG := $(BUILD)/zeros-disk.img
-QEMU_DISK := -drive file=$(DISKIMG),format=raw,if=ide,index=0,media=disk,snapshot=on
+GPTDISKIMG := $(BUILD)/zeros-gpt-disk.img
+QEMU_DISK := -drive file=$(DISKIMG),format=raw,if=ide,index=0,media=disk,snapshot=on \
+	-drive file=$(GPTDISKIMG),format=raw,if=ide,index=1,media=disk,snapshot=on
 
 CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
@@ -143,6 +145,9 @@ $(BUILD)/diskfs.img: scripts/mkzerofs.py $(DISKFILES_SRC)
 $(DISKIMG): $(BUILD)/diskfs.img scripts/mkdiskimg.py
 	python3 scripts/mkdiskimg.py $@ $<
 
+$(GPTDISKIMG): $(BUILD)/diskfs.img scripts/mkdiskimg.py
+	python3 scripts/mkdiskimg.py $@ $< --gpt
+
 iso: $(ISO)
 
 $(ISO): $(KERNEL) boot/grub/grub.cfg
@@ -151,13 +156,13 @@ $(ISO): $(KERNEL) boot/grub/grub.cfg
 	cp boot/grub/grub.cfg $(ISODIR)/boot/grub/grub.cfg
 	grub2-mkrescue -o $@ $(ISODIR) >/dev/null 2>&1
 
-run: $(ISO) $(DISKIMG)
+run: $(ISO) $(DISKIMG) $(GPTDISKIMG)
 	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) -m 64M -serial stdio -display gtk
 
-run-headless: $(ISO) $(DISKIMG)
+run-headless: $(ISO) $(DISKIMG) $(GPTDISKIMG)
 	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) -m 64M -serial stdio -monitor none -display none
 
-test: $(ISO) $(DISKIMG)
+test: $(ISO) $(DISKIMG) $(GPTDISKIMG)
 	./scripts/test.sh
 
 # Header dependency files emitted by -MMD (missing on a fresh tree).

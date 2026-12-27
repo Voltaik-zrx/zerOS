@@ -352,7 +352,8 @@ int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
 
 int zerofs_mount_partition(int drive, int partition, const char *mountpoint)
 {
-    if (drive < 0 || drive >= ATA_MAX_DRIVES || partition < 1 || partition > 4 ||
+    if (drive < 0 || drive >= ATA_MAX_DRIVES || partition < 1 ||
+        partition > ATA_MAX_PARTITIONS ||
         mountpoint == NULL) {
         return -ZE_INVAL;
     }
@@ -379,7 +380,8 @@ int zerofs_mount_first_partition(const char *mountpoint)
         }
         uint32_t best_lba = 0;
         uint32_t best_sectors = 0;
-        for (int i = 0; i < 4; i++) {
+        int partition_count = ata_partition_count(d);
+        for (int i = 0; i < partition_count; i++) {
             uint32_t lba = 0;
             uint32_t sectors = 0;
             uint8_t type = 0;

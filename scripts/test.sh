@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 
 ISO="build/zeros.iso"
 DISK="build/zeros-disk.img"
+GPTDISK="build/zeros-gpt-disk.img"
 OUT="build/test-output.log"
 mkdir -p build
 
@@ -13,7 +14,9 @@ if [ ! -f "$ISO" ] || [ ! -f "$DISK" ]; then
     make iso
 fi
 
-DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" -boot order=d)
+DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
+           -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on"
+           -boot order=d)
 
 # Give the timer a moment before running the commands.
 (
@@ -45,6 +48,10 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     printf 'mount 0 2 /disk3\n'
     sleep 0.3
     printf 'cat /disk3/readme.txt\n'
+    sleep 0.2
+    printf 'mount 1 1 /gpt\n'
+    sleep 0.3
+    printf 'cat /gpt/readme.txt\n'
     sleep 0.2
     printf 'echo pipeline-ok | cat\n'
     sleep 0.5
@@ -167,6 +174,7 @@ check "proctest: PASS"
 check "disktest: PASS (ATA PIO write/read/flush"
 check "part1: type=0x83 start=1 sectors=127"
 check "part2: type=0x83 start=128 sectors=127"
+check "ata1: ATA \"QEMU HARDDISK\""
 check "disk: Zerofs partition mounted at /disk"
 check "address space clone"
 check "user: started init as pid 1"
@@ -198,6 +206,7 @@ check "init: kernel page protection ok"
 check "init: process group/session setup ok"
 check "init: process-group signal/terminal owner ok"
 check "init: second MBR partition mount and validation ok"
+check "init: GPT partition and CRC validation ok"
 check "init: stop/continue waitpid semantics ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
@@ -208,6 +217,8 @@ check "sh: ZerOS user shell (type 'help' for commands)"
 check "mounted /disk3"
 check "zsh> cat /disk3/readme.txt"
 check "ZerOS disk fs ready"
+check "mounted /gpt"
+check "zsh> cat /gpt/readme.txt"
 check "zsh> echo pipeline-ok | cat"
 check "pipeline-ok"
 check "zsh> cat /etc/motd | child"

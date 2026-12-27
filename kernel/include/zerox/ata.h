@@ -4,6 +4,7 @@
 #include <zerox/types.h>
 
 #define ATA_MAX_DRIVES 2
+#define ATA_MAX_PARTITIONS 128
 
 struct ata_dev {
     int present;
@@ -27,5 +28,6 @@ int ata_write_sectors(int drive, uint32_t lba, uint8_t count, const void *buf);
  * idx 0..3; returns 0 and fills the outputs for a non-empty entry. */
 int ata_get_partition(int drive, int idx, uint32_t *lba, uint32_t *sectors,
                       uint8_t *type);
+int ata_partition_count(int drive);
 
 #endif

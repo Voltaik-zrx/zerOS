@@ -55,7 +55,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] ATA PIO sürücüsü (primary bus, IDENTIFY, LBA28 okuma/yazma/flush, anketli) ve MBR bölüm ayrıştırma (2026-12-26); ilk ATA diskin 0x83 bölümündeki Zerofs imajı önyüklemede `/disk`'e bağlanır; `disk`/`disktest` çekirdek komutları, QEMU test diski (`scripts/mkdiskimg.py`)
 - [x] Mount syscall + `/bin/mount DRIVE PARTITION MOUNTPOINT`; farklı MBR bölümünü kullanıcı alanından ayrı VFS yoluna bağlama (QEMU ring-3 testi)
 - [x] MBR primary bölümlerini listeleme ve kullanıcı alanından bölüm 2’yi ayrı VFS yoluna bağlama (QEMU test diski iki Zerofs bölümü içerir)
-- [ ] GPT ayrıştırma
+- [x] GPT header/table CRC doğrulaması, 128 girdiye kadar GPT bölüm seçimi ve ikinci QEMU diskinden kullanıcı alanı mount testi
 - [ ] `/proc` benzeri bilgi düğümleri
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk

@@ -242,6 +242,23 @@ int main(void)
         }
     }
     puts("init: second MBR partition mount and validation ok\n");
+    if (mount(1, 1, "/gptdisk") != 0) {
+        fail("mount GPT partition");
+    }
+    fd = open("/gptdisk/readme.txt", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open GPT-mounted filesystem");
+    }
+    {
+        char gpt_buf[32];
+        long gpt_len = read(fd, gpt_buf, sizeof(gpt_buf));
+        close(fd);
+        if (gpt_len != 20 ||
+            memcmp(gpt_buf, "ZerOS disk fs ready\n", 20) != 0) {
+            fail("read GPT-mounted filesystem");
+        }
+    }
+    puts("init: GPT partition and CRC validation ok\n");
 
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);

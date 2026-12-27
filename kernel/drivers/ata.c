@@ -11,6 +11,7 @@
 #include <zerox/io.h>
 #include <zerox/string.h>
 #include <zerox/kprintf.h>
+#include <zerox/kheap.h>
 
 #define ATA_IO_DATA      0x1F0
 #define ATA_IO_ERROR     0x1F1
@@ -38,6 +39,181 @@
 #define ATA_SPIN_LIMIT 20000000u
 
 static struct ata_dev drives[ATA_MAX_DRIVES];
+
+struct ata_partition_record {
+    uint32_t lba;
+    uint32_t sectors;
+    uint8_t type;
+    uint8_t valid;
+};
+
+struct ata_partition_cache {
+    int loaded;
+    int gpt;
+    int count;
+    struct ata_partition_record entries[ATA_MAX_PARTITIONS];
+};
+
+static struct ata_partition_cache partition_cache[ATA_MAX_DRIVES];
+
+static uint32_t ata_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t ata_le64(const uint8_t *p)
+{
+    return (uint64_t)ata_le32(p) | ((uint64_t)ata_le32(p + 4) << 32);
+}
+
+static uint32_t ata_crc32(const uint8_t *data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++) {
+            uint32_t mask = 0u - (crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+static int guid_is_zero(const uint8_t *guid)
+{
+    uint8_t value = 0;
+    for (int i = 0; i < 16; i++) {
+        value |= guid[i];
+    }
+    return value == 0;
+}
+
+static int parse_gpt(int drive, struct ata_dev *dev,
+                     struct ata_partition_cache *cache)
+{
+    uint8_t header[512];
+    if (ata_read_sectors(drive, 1, 1, header) != 0 ||
+        memcmp(header, "EFI PART", 8) != 0) {
+        return -1;
+    }
+    uint32_t header_size = ata_le32(header + 12);
+    uint32_t header_crc = ata_le32(header + 16);
+    uint64_t current_lba = ata_le64(header + 24);
+    uint64_t first_usable = ata_le64(header + 40);
+    uint64_t last_usable = ata_le64(header + 48);
+    uint64_t entries_lba = ata_le64(header + 72);
+    uint32_t entry_count = ata_le32(header + 80);
+    uint32_t entry_size = ata_le32(header + 84);
+    uint32_t entries_crc = ata_le32(header + 88);
+    if (header_size < 92 || header_size > sizeof(header) || current_lba != 1 ||
+        entry_count == 0 || entry_count > ATA_MAX_PARTITIONS ||
+        entry_size < 128 || entry_size > 512 || (entry_size & 7u) != 0 ||
+        first_usable > last_usable ||
+        (dev->sectors != 0 && last_usable >= dev->sectors)) {
+        return -1;
+    }
+    uint8_t header_copy[512];
+    memcpy(header_copy, header, header_size);
+    memset(header_copy + 16, 0, sizeof(uint32_t));
+    if (ata_crc32(header_copy, header_size) != header_crc) {
+        return -1;
+    }
+    uint64_t table_bytes = (uint64_t)entry_count * entry_size;
+    uint64_t table_sectors = (table_bytes + 511u) / 512u;
+    uint64_t table_end = entries_lba + table_sectors;
+    if (entries_lba < 2 || table_end < entries_lba || table_end > 0x10000000ULL ||
+        (dev->sectors != 0 && table_end > dev->sectors) ||
+        table_bytes > 65536u) {
+        return -1;
+    }
+    uint8_t *table = kmalloc((size_t)(table_sectors * 512u));
+    if (table == NULL) {
+        return -1;
+    }
+    uint64_t done = 0;
+    int read_ok = 1;
+    while (done < table_sectors) {
+        uint64_t left = table_sectors - done;
+        uint8_t count = left > 32 ? 32 : (uint8_t)left;
+        if (ata_read_sectors(drive, (uint32_t)(entries_lba + done), count,
+                             table + done * 512u) != 0) {
+            read_ok = 0;
+            break;
+        }
+        done += count;
+    }
+    if (!read_ok || ata_crc32(table, (size_t)table_bytes) != entries_crc) {
+        kfree(table);
+        return -1;
+    }
+    memset(cache->entries, 0, sizeof(cache->entries));
+    for (uint32_t i = 0; i < entry_count; i++) {
+        const uint8_t *entry = table + (size_t)i * entry_size;
+        if (guid_is_zero(entry)) {
+            continue;
+        }
+        uint64_t first = ata_le64(entry + 32);
+        uint64_t last = ata_le64(entry + 40);
+        if (first < first_usable || last < first || last > last_usable ||
+            first > 0x0FFFFFFFu || last >= 0x10000000ULL ||
+            (dev->sectors != 0 && last >= dev->sectors) ||
+            last - first + 1 > 0xFFFFFFFFULL) {
+            kfree(table);
+            return -1;
+        }
+        cache->entries[i].lba = (uint32_t)first;
+        cache->entries[i].sectors = (uint32_t)(last - first + 1);
+        cache->entries[i].type = 0x83;
+        cache->entries[i].valid = 1;
+    }
+    cache->count = (int)entry_count;
+    cache->gpt = 1;
+    kfree(table);
+    return 0;
+}
+
+static void load_partitions(int drive)
+{
+    struct ata_partition_cache *cache = &partition_cache[drive];
+    if (cache->loaded) {
+        return;
+    }
+    cache->loaded = 1;
+    cache->count = 0;
+    struct ata_dev *dev = ata_drive(drive);
+    uint8_t mbr[512];
+    if (dev == NULL || dev->atapi || ata_read_sectors(drive, 0, 1, mbr) != 0 ||
+        mbr[510] != 0x55 || mbr[511] != 0xAA) {
+        return;
+    }
+    int protective = 0;
+    for (int i = 0; i < 4; i++) {
+        if (mbr[0x1BE + i * 16 + 4] == 0xEE) {
+            protective = 1;
+            break;
+        }
+    }
+    if (protective) {
+        (void)parse_gpt(drive, dev, cache);
+        return;
+    }
+    cache->count = 4;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *entry = mbr + 0x1BE + (size_t)i * 16;
+        uint32_t start = ata_le32(entry + 8);
+        uint32_t sectors = ata_le32(entry + 12);
+        uint64_t end = (uint64_t)start + sectors;
+        if (entry[4] == 0 || sectors == 0 || end > 0x10000000ULL ||
+            (dev->sectors != 0 && end > dev->sectors)) {
+            continue;
+        }
+        cache->entries[i].lba = start;
+        cache->entries[i].sectors = sectors;
+        cache->entries[i].type = entry[4];
+        cache->entries[i].valid = 1;
+    }
+}
 
 static uint8_t ata_status(void)
 {
@@ -279,38 +455,33 @@ int ata_write_sectors(int drive, uint32_t lba, uint8_t count, const void *buf)
 int ata_get_partition(int drive, int idx, uint32_t *lba, uint32_t *sectors,
                       uint8_t *type)
 {
-    static uint8_t mbr[512];
     struct ata_dev *dev = ata_drive(drive);
-    if (dev == NULL || dev->atapi || idx < 0 || idx > 3) {
+    if (dev == NULL || dev->atapi || idx < 0 || idx >= ATA_MAX_PARTITIONS) {
         return -1;
     }
-    if (ata_read_sectors(drive, 0, 1, mbr) != 0) {
+    load_partitions(drive);
+    struct ata_partition_cache *cache = &partition_cache[drive];
+    if (idx >= cache->count || !cache->entries[idx].valid) {
         return -1;
-    }
-    if (mbr[510] != 0x55 || mbr[511] != 0xAA) {
-        return -1;              /* no valid MBR signature */
-    }
-    const uint8_t *e = mbr + 0x1BE + (size_t)idx * 16;
-    if (e[4] == 0x00) {
-        return -1;              /* empty entry */
     }
     if (type != NULL) {
-        *type = e[4];
-    }
-    uint32_t part_lba = (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
-                        ((uint32_t)e[10] << 16) | ((uint32_t)e[11] << 24);
-    uint32_t part_sectors = (uint32_t)e[12] | ((uint32_t)e[13] << 8) |
-                            ((uint32_t)e[14] << 16) | ((uint32_t)e[15] << 24);
-    uint64_t part_end = (uint64_t)part_lba + part_sectors;
-    if (part_sectors == 0 || part_end > 0x10000000ULL ||
-        (dev->sectors != 0 && part_end > (uint64_t)dev->sectors)) {
-        return -1;
+        *type = cache->entries[idx].type;
     }
     if (lba != NULL) {
-        *lba = part_lba;
+        *lba = cache->entries[idx].lba;
     }
     if (sectors != NULL) {
-        *sectors = part_sectors;
+        *sectors = cache->entries[idx].sectors;
     }
     return 0;
+}
+
+int ata_partition_count(int drive)
+{
+    struct ata_dev *dev = ata_drive(drive);
+    if (dev == NULL || dev->atapi) {
+        return 0;
+    }
+    load_partitions(drive);
+    return partition_cache[drive].count;
 }

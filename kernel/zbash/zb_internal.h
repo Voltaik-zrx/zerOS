@@ -208,6 +208,7 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
 int zb_input_exists(struct zbash *sh, const char *name, int *is_dir);
 int zb_path_resolve(struct zbash *sh, const char *name, char *out, size_t cap);
 enum zb_path_kind zb_path_kind_abs(struct zbash *sh, const char *path);
+int zb_dir_list(struct zbash *sh, const char *abs_dir, struct zb_fields *out);
 int zb_is_dir_abs(struct zbash *sh, const char *path);
 int zb_mkdir(struct zbash *sh, const char *name, int parents);
 int zb_rm(struct zbash *sh, const char *name, int recursive);

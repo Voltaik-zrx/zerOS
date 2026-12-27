@@ -1238,6 +1238,71 @@ static int path_is_within(const char *path, const char *dir)
     return strncmp(path, dir, n) == 0 && path[n] == '/';
 }
 
+static int name_list_add_unique(struct zb_fields *out, const char *name)
+{
+    for (int i = 0; i < out->n; i++) {
+        if (strcmp(out->v[i], name) == 0) {
+            return 0;
+        }
+    }
+    char *copy = zb_strdup(name);
+    if (copy == NULL) {
+        return -1;
+    }
+    if (zb_fields_push(out, copy) != 0) {
+        kfree(copy);
+        return -1;
+    }
+    return 0;
+}
+
+static void names_sort(struct zb_fields *out)
+{
+    for (int i = 1; i < out->n; i++) {
+        char *key = out->v[i];
+        int j = i - 1;
+        while (j >= 0 && strcmp(out->v[j], key) > 0) {
+            out->v[j + 1] = out->v[j];
+            j--;
+        }
+        out->v[j + 1] = key;
+    }
+}
+
+int zb_dir_list(struct zbash *sh, const char *abs_dir, struct zb_fields *out)
+{
+    if (sh == NULL || abs_dir == NULL || abs_dir[0] != '/' ||
+        !zb_is_dir_abs(sh, abs_dir)) {
+        return -1;
+    }
+    struct vfs_node *dir = NULL;
+    if (vfs_lookup(vfs_root(), abs_dir, &dir) != 0 || dir == NULL ||
+        dir->type != ZDT_DIR) {
+        dir = NULL;
+    }
+    if (dir != NULL) {
+        for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+            if (name_list_add_unique(out, c->name) != 0) {
+                return -1;
+            }
+        }
+    }
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (path_is_direct_child(f->name, abs_dir) &&
+            name_list_add_unique(out, path_base_name(f->name)) != 0) {
+            return -1;
+        }
+    }
+    for (struct zb_ramdir *d = sh->dirs; d != NULL; d = d->next) {
+        if (path_is_direct_child(d->name, abs_dir) &&
+            name_list_add_unique(out, path_base_name(d->name)) != 0) {
+            return -1;
+        }
+    }
+    names_sort(out);
+    return 0;
+}
+
 static int cp_dir_recursive(struct zbash *sh, const char *spath,
                             const char *target);
 

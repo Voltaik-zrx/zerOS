@@ -135,6 +135,25 @@ fi
     sleep 0.20
     printf '%s\n' 'rm -r /work2; [ ! -e /work2 ] && echo cpmv-clean'
     sleep 0.20
+    # Pathname expansion (globs) over RAM + VFS, quoting and directory components.
+    printf '%s\n' 'mkdir -p /glob/d1 /glob/d2; echo alpha > /glob/a.txt; echo beta > /glob/b.txt; echo gamma > /glob/c.log; touch /glob/.hidden; echo x > /glob/d1/x.txt; echo y > /glob/d2/y.txt'
+    sleep 0.25
+    printf '%s\n' 'cd /glob; echo G1: *.txt; echo G2: *; echo G3: .*; echo G4: missing*.zzz; echo G5: "*.txt"; echo G6: \*.txt'
+    sleep 0.30
+    printf '%s\n' 'echo G7: /etc/vers*; echo G8: ../glob/a*; echo G9: d*/; echo G10: */*.txt'
+    sleep 0.30
+    printf '%s\n' 'echo G11: ?.txt; echo G12: [ab].txt; echo G13: [!a].txt; echo G14: *.[tl]*'
+    sleep 0.30
+    printf '%s\n' 'for f in *.txt; do echo gf=$f; done; echo catglob=$(cat *.txt)'
+    sleep 0.30
+    printf '%s\n' 'x="*.txt"; echo G15: $x; echo G16: "$x"; echo G17: pre"*"post'
+    sleep 0.25
+    printf '%s\n' 'ls *.txt; cp *.txt d1; ls d1'
+    sleep 0.25
+    printf '%s\n' 'cd /; echo G18: /etc/*; echo G19: /glob/../etc/vers*'
+    sleep 0.25
+    printf '%s\n' 'rm -r /glob; [ ! -e /glob ] && echo glob-clean'
+    sleep 0.20
     # Interactive line editing, history and read from the console.
     printf 'echo abc'; sleep 0.12
     printf '\033[D\033[D'; sleep 0.08
@@ -308,6 +327,29 @@ check_line "mv2=fresh deep"
 check_line "mv: cannot move '/work2/renamed' to '/work2/renamed/sub': Invalid argument"
 check_line "mv: cannot move '/etc/version' to '/work2/v2': Read-only file system"
 check_line "cpmv-clean"
+check_line "G1: a.txt b.txt"
+check_line "G2: a.txt b.txt c.log d1 d2"
+check_line "G3: .hidden"
+check_line "G4: missing*.zzz"
+check_line "G5: *.txt"
+check_line "G6: *.txt"
+check_line "G7: /etc/version"
+check_line "G8: ../glob/a.txt"
+check_line "G9: d1/ d2/"
+check_line "G10: d1/x.txt d2/y.txt"
+check_line "G11: a.txt b.txt"
+check_line "G12: a.txt b.txt"
+check_line "G13: b.txt"
+check_line "G14: a.txt b.txt c.log"
+check_line "gf=a.txt"
+check_line "gf=b.txt"
+check_line "catglob=alpha beta"
+check_line "G15: a.txt b.txt"
+check_line "G16: *.txt"
+check_line "G17: pre*post"
+check_line "G18: /etc/hello.sh /etc/motd /etc/version"
+check_line "G19: /glob/../etc/version"
+check_line "glob-clean"
 # Interactive editing results.
 check_line "aXbc"
 check_line "ok"

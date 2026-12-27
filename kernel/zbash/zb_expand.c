@@ -1809,10 +1809,351 @@ static int expand_word_ex(struct zbash *sh, const char *raw, int split,
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* pathname expansion (globbing) for command words and for-lists      */
+/* ------------------------------------------------------------------ */
+
+static int glob_comp_has_meta(const char *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '\\' && i + 1 < n) {
+            i++;
+            continue;
+        }
+        if (p[i] == '*' || p[i] == '?' || p[i] == '[') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void glob_unescape_buf(const char *p, size_t n, struct zb_buf *b)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '\\' && i + 1 < n) {
+            i++;
+        }
+        zb_buf_putc(b, p[i]);
+    }
+}
+
+static int glob_unescape_str(const char *p, size_t n, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '\\' && i + 1 < n) {
+            i++;
+        }
+        if (o + 1 >= cap) {
+            return -1;
+        }
+        out[o++] = p[i];
+    }
+    out[o] = '\0';
+    return 0;
+}
+
+static int glob_join(const char *dir, const char *name, char *out, size_t cap)
+{
+    size_t dl = strlen(dir);
+    size_t nl = strlen(name);
+    if (strcmp(dir, "/") == 0) {
+        if (1 + nl + 1 > cap) {
+            return -1;
+        }
+        out[0] = '/';
+        memcpy(out + 1, name, nl + 1);
+        return 0;
+    }
+    if (dl + 1 + nl + 1 > cap) {
+        return -1;
+    }
+    memcpy(out, dir, dl);
+    out[dl] = '/';
+    memcpy(out + dl + 1, name, nl + 1);
+    return 0;
+}
+
+static int glob_push(struct zb_fields *results, const char *prefix,
+                     const char *name, int trailing_slash)
+{
+    struct zb_buf b;
+    zb_buf_init(&b);
+    zb_buf_puts(&b, prefix);
+    zb_buf_puts(&b, name);
+    if (trailing_slash) {
+        zb_buf_putc(&b, '/');
+    }
+    if (b.oom) {
+        zb_buf_free(&b);
+        return -1;
+    }
+    char *s = zb_buf_take(&b, NULL);
+    if (s == NULL || zb_fields_push(results, s) != 0) {
+        if (s != NULL) {
+            kfree(s);
+        }
+        return -1;
+    }
+    return 0;
+}
+
+struct glob_frame {
+    char comp[ZEROS_PATH_MAX];
+    char lit[ZEROS_PATH_MAX];
+    char tmp[ZEROS_PATH_MAX];
+    char child_fs[ZEROS_PATH_MAX];
+    char child_out[ZEROS_PATH_MAX * 2];
+    struct zb_fields names;
+};
+
+static int glob_walk(struct zbash *sh, const char *pat, size_t pos, size_t plen,
+                     const char *fs_dir, const char *out_prefix,
+                     int trailing_slash, struct zb_fields *results)
+{
+    while (pos < plen && pat[pos] == '/') {
+        pos++;
+    }
+    if (pos >= plen) {
+        return 0;
+    }
+    size_t start = pos;
+    while (pos < plen && pat[pos] != '/') {
+        pos++;
+    }
+    size_t comp_len = pos - start;
+    while (pos < plen && pat[pos] == '/') {
+        pos++;
+    }
+    int is_last = (pos >= plen);
+    if (comp_len == 0 || comp_len >= ZEROS_PATH_MAX) {
+        return 0;
+    }
+
+    struct glob_frame *fr = (struct glob_frame *)kmalloc(sizeof(*fr));
+    if (fr == NULL) {
+        return -1;
+    }
+    memcpy(fr->comp, pat + start, comp_len);
+    fr->comp[comp_len] = '\0';
+    int rc = 0;
+
+    if (glob_comp_has_meta(fr->comp, comp_len)) {
+        if (!zb_is_dir_abs(sh, fs_dir)) {
+            kfree(fr);
+            return 0;
+        }
+        zb_fields_init(&fr->names);
+        if (zb_dir_list(sh, fs_dir, &fr->names) != 0) {
+            zb_fields_free(&fr->names);
+            kfree(fr);
+            return -1;
+        }
+        int dot_ok = (fr->comp[0] == '.' ||
+                      (fr->comp[0] == '\\' && fr->comp[1] == '.'));
+        for (int i = 0; i < fr->names.n; i++) {
+            const char *name = fr->names.v[i];
+            if (!dot_ok && name[0] == '.') {
+                continue;
+            }
+            if (!zb_pat_match_n(fr->comp, comp_len, name, strlen(name), 0)) {
+                continue;
+            }
+            if (glob_join(fs_dir, name, fr->child_fs,
+                          sizeof(fr->child_fs)) != 0) {
+                continue;
+            }
+            if (is_last) {
+                if (trailing_slash && !zb_is_dir_abs(sh, fr->child_fs)) {
+                    continue;
+                }
+                if (glob_push(results, out_prefix, name,
+                              trailing_slash) != 0) {
+                    rc = -1;
+                    break;
+                }
+            } else {
+                if (!zb_is_dir_abs(sh, fr->child_fs)) {
+                    continue;
+                }
+                size_t op = strlen(out_prefix);
+                size_t nl = strlen(name);
+                if (op + nl + 2 > sizeof(fr->child_out)) {
+                    continue;
+                }
+                memcpy(fr->child_out, out_prefix, op);
+                memcpy(fr->child_out + op, name, nl);
+                fr->child_out[op + nl] = '/';
+                fr->child_out[op + nl + 1] = '\0';
+                rc = glob_walk(sh, pat, pos, plen, fr->child_fs,
+                               fr->child_out, trailing_slash, results);
+                if (rc != 0) {
+                    break;
+                }
+            }
+        }
+        zb_fields_free(&fr->names);
+        kfree(fr);
+        return rc;
+    }
+
+    if (glob_unescape_str(fr->comp, comp_len, fr->lit,
+                          sizeof(fr->lit)) != 0) {
+        kfree(fr);
+        return 0;
+    }
+    if (glob_join(fs_dir, fr->lit, fr->tmp, sizeof(fr->tmp)) != 0 ||
+        zb_path_resolve(sh, fr->tmp, fr->child_fs,
+                        sizeof(fr->child_fs)) != 0 ||
+        zb_path_kind_abs(sh, fr->child_fs) == ZB_PATH_NONE) {
+        kfree(fr);
+        return 0;
+    }
+    if (is_last) {
+        if (trailing_slash && !zb_is_dir_abs(sh, fr->child_fs)) {
+            kfree(fr);
+            return 0;
+        }
+        rc = glob_push(results, out_prefix, fr->lit, trailing_slash) != 0
+                 ? -1
+                 : 0;
+        kfree(fr);
+        return rc;
+    }
+    if (!zb_is_dir_abs(sh, fr->child_fs)) {
+        kfree(fr);
+        return 0;
+    }
+    size_t op = strlen(out_prefix);
+    size_t ll = strlen(fr->lit);
+    if (op + ll + 2 > sizeof(fr->child_out)) {
+        kfree(fr);
+        return 0;
+    }
+    memcpy(fr->child_out, out_prefix, op);
+    memcpy(fr->child_out + op, fr->lit, ll);
+    fr->child_out[op + ll] = '/';
+    fr->child_out[op + ll + 1] = '\0';
+    rc = glob_walk(sh, pat, pos, plen, fr->child_fs, fr->child_out,
+                   trailing_slash, results);
+    kfree(fr);
+    return rc;
+}
+
+static int glob_expand_field(struct zbash *sh, const char *pat,
+                             struct zb_fields *out)
+{
+    size_t orig_len = strlen(pat);
+    if (!zb_pat_has_glob(pat)) {
+        struct zb_buf b;
+        zb_buf_init(&b);
+        glob_unescape_buf(pat, orig_len, &b);
+        if (b.oom) {
+            zb_buf_free(&b);
+            return -1;
+        }
+        char *s = zb_buf_take(&b, NULL);
+        if (s == NULL || zb_fields_push(out, s) != 0) {
+            if (s != NULL) {
+                kfree(s);
+            }
+            return -1;
+        }
+        return 0;
+    }
+
+    int absolute = (orig_len > 0 && pat[0] == '/');
+    int trailing_slash = 0;
+    size_t plen = orig_len;
+    while (plen > 0 && pat[plen - 1] == '/') {
+        trailing_slash = 1;
+        plen--;
+    }
+
+    char fs_dir[ZEROS_PATH_MAX];
+    char out_prefix[ZEROS_PATH_MAX * 2];
+    if (absolute) {
+        memcpy(fs_dir, "/", 2);
+        memcpy(out_prefix, "/", 2);
+    } else {
+        size_t cl = strlen(sh->cwd);
+        if (cl + 1 > sizeof(fs_dir)) {
+            return -1;
+        }
+        memcpy(fs_dir, sh->cwd, cl + 1);
+        out_prefix[0] = '\0';
+    }
+    size_t pos = 0;
+    while (pos < plen && pat[pos] == '/') {
+        pos++;
+    }
+
+    struct zb_fields results;
+    zb_fields_init(&results);
+    int rc = 0;
+    if (pos < plen) {
+        rc = glob_walk(sh, pat, pos, plen, fs_dir, out_prefix,
+                       trailing_slash, &results);
+    }
+    if (rc != 0) {
+        zb_fields_free(&results);
+        return -1;
+    }
+    if (results.n == 0) {
+        struct zb_buf b;
+        zb_buf_init(&b);
+        glob_unescape_buf(pat, orig_len, &b);
+        if (b.oom) {
+            zb_buf_free(&b);
+            zb_fields_free(&results);
+            return -1;
+        }
+        char *s = zb_buf_take(&b, NULL);
+        if (s == NULL || zb_fields_push(out, s) != 0) {
+            if (s != NULL) {
+                kfree(s);
+            }
+            zb_fields_free(&results);
+            return -1;
+        }
+        zb_fields_free(&results);
+        return 0;
+    }
+    for (int i = 0; i < results.n; i++) {
+        if (zb_fields_push(out, results.v[i]) != 0) {
+            for (int j = i; j < results.n; j++) {
+                kfree(results.v[j]);
+            }
+            kfree(results.v);
+            return -1;
+        }
+    }
+    kfree(results.v);
+    return 0;
+}
+
 int zb_expand_fields(struct zbash *sh, const char *raw, int split,
                      struct zb_fields *out)
 {
-    return expand_word_ex(sh, raw, split, split ? 0 : 1, 0, out);
+    /* Quoted "$@" preserves each positional argument literally. */
+    if (split && strcmp(raw, "\"$@\"") == 0) {
+        return expand_word_ex(sh, raw, split, split ? 0 : 1, 0, out);
+    }
+    struct zb_fields base;
+    zb_fields_init(&base);
+    if (expand_word_ex(sh, raw, split, split ? 0 : 1, 1, &base) != 0) {
+        zb_fields_free(&base);
+        return -1;
+    }
+    for (int i = 0; i < base.n; i++) {
+        if (glob_expand_field(sh, base.v[i], out) != 0) {
+            zb_fields_free(&base);
+            console_puts("zbash: out of memory\n");
+            return -1;
+        }
+    }
+    zb_fields_free(&base);
+    return 0;
 }
 
 int zb_expand_plain(struct zbash *sh, const char *raw, struct zb_buf *out)

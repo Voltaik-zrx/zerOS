@@ -76,7 +76,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
         kprintf("[vfs] no Zerofs disk partition found; /disk not mounted\n");
     }
     devfs_init();
-    kprintf("[vfs] /dev/null device ready\n");
+    kprintf("[vfs] /dev/null and /dev/zero devices ready\n");
     proc_init();
     kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 

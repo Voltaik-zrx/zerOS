@@ -4,10 +4,17 @@
 #include <zerox/types.h>
 #include <zeros/syscall.h>
 
+enum vfs_device {
+    VFS_DEVICE_NONE = 0,
+    VFS_DEVICE_NULL,
+    VFS_DEVICE_ZERO,
+};
+
 struct vfs_node {
     char name[ZEROS_NAME_MAX];
     uint32_t type;              /* ZDT_DIR / ZDT_FILE */
     uint32_t writable;
+    uint32_t device;
     const uint8_t *data;        /* file bytes (read-only image or ramfs) */
     uint64_t size;
     struct vfs_node *parent;

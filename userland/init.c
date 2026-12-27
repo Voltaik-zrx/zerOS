@@ -145,6 +145,26 @@ int main(void)
     close(fd);
     puts("init: vfs read/stat/lseek/getdents ok\n");
 
+    fd = open("/dev/zero", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open /dev/zero");
+    }
+    unsigned char zeros[16];
+    memset(zeros, 0xA5, sizeof(zeros));
+    if (read(fd, zeros, sizeof(zeros)) != (long)sizeof(zeros)) {
+        fail("read /dev/zero length");
+    }
+    for (unsigned long i = 0; i < sizeof(zeros); i++) {
+        if (zeros[i] != 0) {
+            fail("read /dev/zero contents");
+        }
+    }
+    if (read(fd, zeros, sizeof(zeros)) != (long)sizeof(zeros)) {
+        fail("read /dev/zero repeated");
+    }
+    close(fd);
+    puts("init: /dev/zero read ok\n");
+
     char cwd[ZEROS_PATH_MAX];
     if (getcwd(cwd, sizeof(cwd)) <= 0 || strcmp(cwd, "/") != 0) {
         fail("getcwd root");

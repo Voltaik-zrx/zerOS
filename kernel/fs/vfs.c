@@ -36,8 +36,8 @@ struct vfs_node *vfs_root(void)
     return root_node;
 }
 
-/* Minimal device directory: /dev/null reads as an empty file; the zbash
- * layer turns writes to it into a discard sink. */
+/* Minimal device directory. /dev/null is empty and /dev/zero supplies
+ * zero-filled bytes to readers. The zbash layer discards /dev/null writes. */
 void devfs_init(void)
 {
     struct vfs_node *dev = vfs_add_node(root_node, "dev", ZDT_DIR, NULL, 0, 0);
@@ -46,8 +46,19 @@ void devfs_init(void)
         return;
     }
     static const uint8_t empty[1] = { 0 };
-    if (vfs_add_node(dev, "null", ZDT_FILE, empty, 0, 0) == NULL) {
+    struct vfs_node *null_node =
+        vfs_add_node(dev, "null", ZDT_FILE, empty, 0, 0);
+    if (null_node == NULL) {
         kprintf("[vfs] warning: cannot create /dev/null\n");
+    } else {
+        null_node->device = VFS_DEVICE_NULL;
+    }
+    struct vfs_node *zero_node =
+        vfs_add_node(dev, "zero", ZDT_FILE, empty, 0, 0);
+    if (zero_node == NULL) {
+        kprintf("[vfs] warning: cannot create /dev/zero\n");
+    } else {
+        zero_node->device = VFS_DEVICE_ZERO;
     }
 }
 
@@ -100,6 +111,7 @@ struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
     node->name[ZEROS_NAME_MAX - 1] = '\0';
     node->type = type;
     node->writable = writable;
+    node->device = VFS_DEVICE_NONE;
     node->data = (type == ZDT_FILE) ? data : NULL;
     node->size = (type == ZDT_FILE) ? size : 0;
     node->parent = dir;
@@ -186,6 +198,13 @@ int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf,
     }
     if (node->type != ZDT_FILE) {
         return -ZE_ISDIR;
+    }
+    if (node->device == VFS_DEVICE_NULL) {
+        return 0;
+    }
+    if (node->device == VFS_DEVICE_ZERO) {
+        memset(buf, 0, len);
+        return (int64_t)len;
     }
     if (off >= node->size) {
         return 0;

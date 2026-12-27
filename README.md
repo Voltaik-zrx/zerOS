@@ -39,7 +39,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - değişkenler, tırnaklar, genişletmeler, `$((...))`, `$(...)`, konum parametreleri
   - `if/elif/else/fi`, `for`, `while`, `until`, fonksiyonlar, `local`, `break/continue/return`
   - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`), cwd'ye göre göreli yollar
-  - RAM katmanı: geçici dosya ve dizinler (`mkdir`, `rmdir`, `rm`, `touch`, `cp`, `cp -r`, `mv`), VFS salt okunur örtüsü; RAM+VFS üzerinde glob genişletme (`*`, `?`, `[...]`); `/dev/null` aygıtı (yazım atılır)
+  - RAM katmanı: geçici dosya ve dizinler (`mkdir`, `rmdir`, `rm`, `touch`, `cp`, `cp -r`, `mv`), VFS salt okunur örtüsü; RAM+VFS üzerinde glob genişletme (`*`, `?`, `[...]`); zbash içinde `/dev/null` (yazım atılır, okuma boş); kullanıcı alanı VFS `read` çağrısında `/dev/zero` sıfır bayt üretir
   - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read` (etkileşimli `-p` dahil), `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`, `cd`, `pwd`, `mkdir`, `rmdir`, `rm`, `touch`, `cp`, `mv`
   - yardımcılar: `cat`, `ls`, `wc`, `tr`, `grep`, `head`, `tail`, `sort`, `uniq`
   - etkileşimli satır düzenleyici (ok/Home/End/Delete, Ctrl+A/E/B/F/U/K/W/D/L/C), 16 komutluk geçmiş (Yukarı/Aşağı, Ctrl+P/N), sekme ile komut ve RAM+VFS yol tamamlama; PS/2 klavye sürücüsü ok tuşları, Ctrl+ok ve Ctrl harflerini ANSI dizilerine çevirir

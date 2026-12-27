@@ -159,6 +159,10 @@ static int64_t console_read_user(uint64_t buf, size_t len)
         if (c < 0) {
             c = serial_getchar();
         }
+        if (c == 0x03) {
+            proc_terminal_signal(ZSIGINT);
+            continue;
+        }
         if (c >= 0) {
             tmp[got++] = (char)c;
             while (got < limit) {
@@ -168,6 +172,10 @@ static int64_t console_read_user(uint64_t buf, size_t len)
                 }
                 if (more < 0) {
                     break;
+                }
+                if (more == 0x03) {
+                    proc_terminal_signal(ZSIGINT);
+                    continue;
                 }
                 tmp[got++] = (char)more;
             }
@@ -684,6 +692,13 @@ void syscall_dispatch(struct regs *r)
     case SYS_SIGRETURN:
         ret = proc_sigreturn(r);
         restored_context = (ret == 0);
+        break;
+    case SYS_TCGETPGRP:
+        ret = (a1 > 0x7FFFFFFFULL) ? -ZE_INVAL : proc_tcgetpgrp((int)a1);
+        break;
+    case SYS_TCSETPGRP:
+        ret = (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL)
+            ? -ZE_INVAL : proc_tcsetpgrp((int)a1, (int)a2);
         break;
     default:
         (void)a5;

@@ -3,6 +3,14 @@
 #define LINE_MAX 128
 #define ARGS_MAX 8
 
+static volatile int shell_interrupted;
+
+static void on_interrupt(int sig)
+{
+    (void)sig;
+    shell_interrupted = 1;
+}
+
 static void print_error(const char *prefix, const char *arg, long err)
 {
     puts("sh: ");
@@ -93,6 +101,7 @@ static int parse_words(char *line, char **argv, int max)
             *p++ = '\0';
         }
     }
+    argv[argc] = 0;
     return argc;
 }
 
@@ -149,7 +158,10 @@ static void report_status(const char *cmd, int status)
 static int wait_for_command(int pid, const char *cmd)
 {
     int status = 0;
-    int w = waitpid(pid, &status);
+    int w;
+    do {
+        w = waitpid(pid, &status);
+    } while (w == -ZE_INTR);
     if (w < 0) {
         print_error("waitpid", cmd, w);
         return 127;
@@ -166,9 +178,14 @@ static void run_external(int argc, char **argv)
         return;
     }
     if (pid == 0) {
+        (void)setpgid(0, 0);
         execute_command(argc, argv);
     }
+    (void)setpgid(pid, pid);
+    int shell_pgid = getpgid(0);
+    (void)tcsetpgrp(0, pid);
     (void)wait_for_command(pid, argv[0]);
+    (void)tcsetpgrp(0, shell_pgid);
 }
 
 static int run_pipeline(int left_argc, char **left_argv,
@@ -189,6 +206,7 @@ static int run_pipeline(int left_argc, char **left_argv,
         return 127;
     }
     if (left_pid == 0) {
+        (void)setpgid(0, 0);
         if (dup2(fds[1], 1) < 0) {
             _exit(126);
         }
@@ -196,16 +214,21 @@ static int run_pipeline(int left_argc, char **left_argv,
         close(fds[1]);
         execute_command(left_argc, left_argv);
     }
+    (void)setpgid(left_pid, left_pid);
 
     int right_pid = fork();
     if (right_pid < 0) {
         close(fds[0]);
         close(fds[1]);
         print_error("fork", right_argv[0], right_pid);
+        int shell_pgid = getpgid(0);
+        (void)tcsetpgrp(0, left_pid);
         (void)wait_for_command(left_pid, left_argv[0]);
+        (void)tcsetpgrp(0, shell_pgid);
         return 127;
     }
     if (right_pid == 0) {
+        (void)setpgid(0, left_pid);
         if (dup2(fds[0], 0) < 0) {
             _exit(126);
         }
@@ -213,18 +236,32 @@ static int run_pipeline(int left_argc, char **left_argv,
         close(fds[1]);
         execute_command(right_argc, right_argv);
     }
+    (void)setpgid(right_pid, left_pid);
 
     close(fds[0]);
     close(fds[1]);
+    int shell_pgid = getpgid(0);
+    (void)tcsetpgrp(0, left_pid);
     int left_status = 0;
     if (waitpid(left_pid, &left_status) < 0) {
         print_error("waitpid", left_argv[0], -ZE_CHILD);
     }
-    return wait_for_command(right_pid, right_argv[0]);
+    int status = wait_for_command(right_pid, right_argv[0]);
+    (void)tcsetpgrp(0, shell_pgid);
+    return status;
 }
 
 int main(void)
 {
+    struct zeros_sigaction sigint_action = {
+        .handler = (unsigned long)on_interrupt,
+        .mask = 0,
+        .flags = 0,
+        .restorer = 0
+    };
+    (void)setpgid(0, 0);
+    (void)sigaction(ZSIGINT, &sigint_action, 0);
+    (void)tcsetpgrp(0, getpgid(0));
     puts("sh: ZerOS user shell (type 'help' for commands)\n");
     for (;;) {
         puts("zsh> ");
@@ -235,6 +272,13 @@ int main(void)
             char c = 0;
             long n = read(0, &c, 1);
             if (n <= 0) {
+                if (n == -ZE_INTR && shell_interrupted) {
+                    shell_interrupted = 0;
+                    puts("^C\n");
+                    len = 0;
+                    aborted = 1;
+                    break;
+                }
                 if (n < 0) {
                     puts("\nsh: read error ");
                     put_int(n);
@@ -277,8 +321,8 @@ int main(void)
                 continue;
             }
             *pipe_token = '\0';
-            char *left_argv[ARGS_MAX];
-            char *right_argv[ARGS_MAX];
+            char *left_argv[ARGS_MAX + 1];
+            char *right_argv[ARGS_MAX + 1];
             int left_argc = parse_words(line, left_argv, ARGS_MAX);
             int right_argc = parse_words(pipe_token + 1, right_argv, ARGS_MAX);
             if (left_argc <= 0 || right_argc <= 0) {
@@ -289,7 +333,7 @@ int main(void)
             continue;
         }
 
-        char *argv[ARGS_MAX];
+        char *argv[ARGS_MAX + 1];
         int argc = parse_words(line, argv, ARGS_MAX);
         if (argc < 0) {
             puts("sh: too many arguments\n");

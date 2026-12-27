@@ -25,6 +25,9 @@ int main(void)
     if (getpid() <= 0) {
         fail("getpid");
     }
+    if (tcgetpgrp(0) != getpgid(0)) {
+        fail("controlling terminal foreground group");
+    }
 
     long bad = write(1, (const void *)0x1000, 4);
     if (bad != -ZE_FAULT) {
@@ -611,11 +614,13 @@ int main(void)
         sleep_ms(500);
         _exit(42);
     }
-    if (setpgid(pid, pid) != 0 || kill(-pid, ZSIGINT) != 0 ||
-        waitpid(pid, &st) != pid || st != 128 + ZSIGINT) {
+    if (setpgid(pid, pid) != 0 || tcsetpgrp(0, pid) != 0 ||
+        tcgetpgrp(0) != pid || kill(-pid, ZSIGINT) != 0 ||
+        waitpid(pid, &st) != pid || st != 128 + ZSIGINT ||
+        tcsetpgrp(0, getpgid(0)) != 0) {
         fail("process-group signal");
     }
-    puts("init: process-group signal ok\n");
+    puts("init: process-group signal/terminal owner ok\n");
 
     struct zeros_sigaction ignore_term = {
         .handler = ZSIG_IGN,

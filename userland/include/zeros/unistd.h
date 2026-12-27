@@ -28,6 +28,8 @@ int sigaction(int sig, const struct zeros_sigaction *action,
 int getpgid(int pid);
 int setpgid(int pid, int pgid);
 int setsid(void);
+int tcgetpgrp(int fd);
+int tcsetpgrp(int fd, int pgid);
 void _exit(int status) __attribute__((noreturn));
 int getpid(void);
 int getppid(void);

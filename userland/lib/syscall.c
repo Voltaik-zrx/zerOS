@@ -131,6 +131,16 @@ int setsid(void)
     return (int)syscall6(SYS_SETSID, 0, 0, 0, 0, 0, 0);
 }
 
+int tcgetpgrp(int fd)
+{
+    return (int)syscall6(SYS_TCGETPGRP, fd, 0, 0, 0, 0, 0);
+}
+
+int tcsetpgrp(int fd, int pgid)
+{
+    return (int)syscall6(SYS_TCSETPGRP, fd, pgid, 0, 0, 0, 0);
+}
+
 void _exit(int status)
 {
     syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);

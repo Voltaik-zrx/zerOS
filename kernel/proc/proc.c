@@ -75,6 +75,8 @@ static struct task tasks[MAX_TASKS];
 static struct task *current;
 static int next_pid = 1;
 static volatile int need_resched;
+static int console_sid = -1;
+static int console_fg_pgid = -1;
 
 static uint64_t align_down_u64(uint64_t v, uint64_t a)
 {
@@ -134,6 +136,8 @@ void proc_init(void)
     strncpy(current->name, "kshell", sizeof(current->name) - 1);
     next_pid = 1;
     need_resched = 0;
+    console_sid = -1;
+    console_fg_pgid = -1;
     gdt_set_kernel_stack(current->kstack_top);
 }
 
@@ -347,6 +351,10 @@ static int spawn_node(struct vfs_node *node, const char *name,
     t->fds[0] = fin;
     t->fds[1] = fout;
     t->fds[2] = ferr;
+    if (current != NULL && current->pid == 0 && console_sid < 0) {
+        console_sid = t->sid;
+        console_fg_pgid = t->pgid;
+    }
     t->brk_start = brk;
     t->brk_cur = brk;
     setup_initial_tf(t, entry, rsp);
@@ -510,6 +518,21 @@ static void wake_parent(struct task *child)
 
 static void terminate_current(int code) __attribute__((noreturn));
 
+static void release_console_if_session_dead(int sid)
+{
+    if (console_sid != sid) {
+        return;
+    }
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_UNUSED && tasks[i].state != TASK_ZOMBIE &&
+            tasks[i].sid == sid) {
+            return;
+        }
+    }
+    console_sid = -1;
+    console_fg_pgid = -1;
+}
+
 static void terminate_current(int code)
 {
     __asm__ volatile("cli" ::: "memory");
@@ -533,6 +556,7 @@ static void terminate_current(int code)
     }
     t->exit_code = code;
     t->state = TASK_ZOMBIE;
+    release_console_if_session_dead(t->sid);
     wake_parent(t);
     schedule();
     kpanic("terminated task was scheduled again");
@@ -765,6 +789,38 @@ int proc_getpgid(int pid)
     return t->pgid;
 }
 
+int proc_tcgetpgrp(int fd)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL || f->type != FILE_TYPE_CONSOLE) {
+        return -ZE_NOTTY;
+    }
+    if (console_sid < 0 || current->sid != console_sid) {
+        return -ZE_NOTTY;
+    }
+    return console_fg_pgid;
+}
+
+int proc_tcsetpgrp(int fd, int pgid)
+{
+    struct file *f = proc_fd_get(fd);
+    if (f == NULL || f->type != FILE_TYPE_CONSOLE) {
+        return -ZE_NOTTY;
+    }
+    if (console_sid < 0 || current->sid != console_sid) {
+        return -ZE_NOTTY;
+    }
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state != TASK_UNUSED && t->state != TASK_ZOMBIE &&
+            t->sid == console_sid && t->pgid == pgid) {
+            console_fg_pgid = pgid;
+            return 0;
+        }
+    }
+    return -ZE_SRCH;
+}
+
 int proc_setpgid(int pid, int pgid)
 {
     struct task *t = (pid == 0) ? current : find_task(pid);
@@ -794,6 +850,10 @@ int proc_setsid(void)
     }
     current->sid = current->pid;
     current->pgid = current->pid;
+    if (console_sid < 0) {
+        console_sid = current->sid;
+        console_fg_pgid = current->pgid;
+    }
     return current->sid;
 }
 
@@ -843,6 +903,20 @@ static void queue_signal(struct task *t, int sig)
         t->wait_channel = NULL;
         t->wake_tick = 0;
         t->state = TASK_RUNNABLE;
+    }
+}
+
+void proc_terminal_signal(int sig)
+{
+    if (console_sid < 0 || console_fg_pgid < 0 || sig <= 0 || sig >= ZNSIG) {
+        return;
+    }
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state != TASK_UNUSED && t->state != TASK_ZOMBIE &&
+            t->sid == console_sid && t->pgid == console_fg_pgid) {
+            queue_signal(t, sig);
+        }
     }
 }
 

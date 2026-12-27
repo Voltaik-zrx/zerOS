@@ -34,6 +34,8 @@
 #define SYS_SETPGID  30
 #define SYS_SETSID   31
 #define SYS_SIGRETURN 32
+#define SYS_TCGETPGRP 33
+#define SYS_TCSETPGRP 34
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
@@ -56,6 +58,7 @@
 #define ZE_ISDIR    21
 #define ZE_INVAL    22
 #define ZE_MFILE    24
+#define ZE_NOTTY    25
 #define ZE_NOSPC    28
 #define ZE_SPIPE    29
 #define ZE_ROFS     30

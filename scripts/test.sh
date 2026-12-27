@@ -72,6 +72,18 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     sleep 0.2
     printf 'help\n'
     sleep 0.2
+    printf 'echo discarded'
+    sleep 0.2
+    printf '\003'
+    sleep 0.2
+    printf 'echo after-line-ctrl-c\n'
+    sleep 0.3
+    printf 'cat\n'
+    sleep 0.4
+    printf '\003'
+    sleep 0.4
+    printf 'echo after-ctrl-c\n'
+    sleep 0.3
     printf 'exit\n'
     sleep 0.4
     printf 'ps\n'
@@ -149,7 +161,7 @@ check "init: scheduler preemption ok"
 check "init: address space isolation ok"
 check "init: kernel page protection ok"
 check "init: process group/session setup ok"
-check "init: process-group signal ok"
+check "init: process-group signal/terminal owner ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
 check "init: ALL TESTS PASSED"
@@ -180,6 +192,9 @@ check "zsh> cd /etc"
 check "zsh> cat version"
 check "ZerOS userland initramfs ready"
 check "sh: builtins: cd [DIR], pwd, echo ARGS..., help, exit"
+check "after-line-ctrl-c"
+check "sh: cat exited with status 130"
+check "after-ctrl-c"
 check "zsh> exit"
 check "sh: bye"
 check "pid=0 ppid=0 state=cur name=kshell *"

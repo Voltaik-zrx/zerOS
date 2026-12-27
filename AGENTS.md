@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Caught handlers, kernel-owned `sigreturn` context, pending delivery, wait interruption, and `kill(0/-pgid, sig)` have ring-3 tests. Next add foreground terminal ownership and route Ctrl+C to its group, then shell job-control integration. Keep unrelated `zbash` migration out. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, wait interruption, and `kill(0/-pgid, sig)` have ring-3 tests. Foreground terminal ownership, Ctrl+C routing, and foreground `sh` command/pipeline handoff are in place. Next define SIGTSTP/SIGCONT stop/continue state and shell `fg`/`bg` job control. Keep unrelated `zbash` migration out. Commit each passing slice.

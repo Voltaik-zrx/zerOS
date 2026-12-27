@@ -43,7 +43,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
 - [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
-- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn`, interruptible waits ve `kill(-pgid, sig)` eklendi; terminal foreground owner/job control eksik)
+- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn`, interruptible waits, group signal, terminal foreground owner ve foreground `sh` command/pipeline geçişi eklendi; `fg`/`bg` ve stop/continue job control eksik)
 
 ## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
 

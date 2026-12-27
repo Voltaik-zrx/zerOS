@@ -50,8 +50,10 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Görev başına `fds[16]` + `cwd`; başvuru sayımlı `struct file`; fork'ta paylaşılan offset, exec'te korunan fd/cwd; konsol fd 0/1/2
 - [x] Sistem çağrıları: `open`, `close`, `lseek`, `stat`, `getdents`, `chdir`, `getcwd`; `exec`/`execve` ile dosyadan yükleme ve `argc`/`argv` aktarımı; giriş bekleyen konsol okuması `proc_sleep` ile zamanlayıcı dostu
 - [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid`), `/bin/cat`, `/bin/ls`
-- [ ] Mount noktaları, boru (`pipe`), aygıt dosyaları, `/proc` benzeri bilgi düğümleri
-- [ ] Yazılabilir Zerofs/ramfs, ATA PIO sürücüsü, GPT/MBR bölüm ayrıştırma, RAM disk
+- [x] ATA PIO sürücüsü (primary bus, IDENTIFY, LBA28 okuma/yazma/flush, anketli) ve MBR bölüm ayrıştırma (2026-12-26); ilk ATA diskin 0x83 bölümündeki Zerofs imajı önyüklemede `/disk`'e bağlanır; `disk`/`disktest` çekirdek komutları, QEMU test diski (`scripts/mkdiskimg.py`)
+- [ ] Mount sistem çağrısı / kullanıcı alanından mount, çoklu bölüm, GPT
+- [ ] Boru (`pipe`), aygıt dosyaları, `/proc` benzeri bilgi düğümleri
+- [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk
 
 ## M4 — Sürücüler ve terminal altyapısı
 

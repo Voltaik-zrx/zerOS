@@ -166,6 +166,30 @@ int main(void)
     }
     puts("init: cwd and relative paths ok\n");
 
+    /* Disk-backed Zerofs mount (optional: skipped when /disk is absent). */
+    {
+        struct zeros_stat dst;
+        if (stat("/disk", &dst) < 0 || dst.type != ZDT_DIR) {
+            puts("init: disk fs test skipped (no /disk)\n");
+        } else {
+            int dfd = open("/disk/readme.txt", ZO_RDONLY);
+            if (dfd < 0) {
+                fail("open /disk/readme.txt");
+            }
+            char dbuf[64];
+            long dn = read(dfd, dbuf, sizeof(dbuf) - 1);
+            if (dn != 20 || memcmp(dbuf, "ZerOS disk fs ready\n", 20) != 0) {
+                fail("read /disk/readme.txt");
+            }
+            close(dfd);
+            if (stat("/disk/data/merhaba.txt", &dst) < 0 ||
+                dst.type != ZDT_FILE) {
+                fail("stat /disk/data/merhaba.txt");
+            }
+            puts("init: disk fs ok\n");
+        }
+    }
+
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);
     if (fd < 0) {

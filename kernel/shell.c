@@ -15,6 +15,8 @@
 #include <zerox/serial.h>
 #include <zerox/zbash.h>
 #include <zerox/proc.h>
+#include <zerox/ata.h>
+#include <zerox/vfs.h>
 
 #define SCRIPT_MAX 4096
 
@@ -164,6 +166,8 @@ static void cmd_help(void)
     kprintf("  mem             physical allocator and heap statistics\n");
     kprintf("  memtest         run heap allocator self-test\n");
     kprintf("  vmmtest         run dynamic page-table self-test\n");
+    kprintf("  disk            list ATA disks and MBR partitions\n");
+    kprintf("  disktest        ATA PIO write/read/flush self-test\n");
     kprintf("  init            run /bin/init userland self-test\n");
     kprintf("  sh              run /bin/sh interactive user shell\n");
     kprintf("  run <name>      run /bin/<name> (init, child, sh, cat, ls)\n");
@@ -594,6 +598,81 @@ static void cmd_version(void)
     kprintf("built %s %s\n", __DATE__, __TIME__);
 }
 
+static void cmd_disk(void)
+{
+    int found = 0;
+    for (int d = 0; d < ATA_MAX_DRIVES; d++) {
+        struct ata_dev *dev = ata_drive(d);
+        if (dev == NULL) {
+            continue;
+        }
+        kprintf("ata%d: %s \"%s\", %u sectors\n", d,
+                dev->atapi ? "ATAPI (skipped)" : "ATA",
+                dev->model, dev->sectors);
+        if (dev->atapi) {
+            continue;
+        }
+        found++;
+        for (int i = 0; i < 4; i++) {
+            uint32_t lba = 0;
+            uint32_t sectors = 0;
+            uint8_t type = 0;
+            if (ata_get_partition(d, i, &lba, &sectors, &type) != 0) {
+                continue;
+            }
+            kprintf("  part%d: type=0x%02x start=%u sectors=%u\n",
+                    i + 1, type, lba, sectors);
+        }
+    }
+    if (!found) {
+        kprintf("disk: no ATA disk present\n");
+    }
+    struct vfs_node *node = NULL;
+    if (vfs_lookup(vfs_root(), "/disk", &node) == 0 &&
+        node->type == ZDT_DIR && node->children != NULL) {
+        kprintf("disk: Zerofs partition mounted at /disk\n");
+    } else {
+        kprintf("disk: /disk not mounted\n");
+    }
+}
+
+static void cmd_disktest(void)
+{
+    struct ata_dev *dev = ata_drive(0);
+    if (dev == NULL || dev->atapi) {
+        kprintf("disktest: no ATA disk on ata0\n");
+        return;
+    }
+    if (dev->sectors == 0) {
+        kprintf("disktest: disk reports no sectors\n");
+        return;
+    }
+
+    /* Use the very last sector: outside the mounted Zerofs partition. */
+    uint32_t lba = dev->sectors - 1;
+    static uint8_t wr[512];
+    static uint8_t rd[512];
+    for (size_t i = 0; i < sizeof(wr); i++) {
+        wr[i] = (uint8_t)(0xC3 ^ (uint8_t)i);
+    }
+    if (ata_write_sectors(0, lba, 1, wr) != 0) {
+        kprintf("disktest: FAIL (write LBA %u)\n", lba);
+        return;
+    }
+    if (ata_read_sectors(0, lba, 1, rd) != 0) {
+        kprintf("disktest: FAIL (read LBA %u)\n", lba);
+        return;
+    }
+    for (size_t i = 0; i < sizeof(wr); i++) {
+        if (rd[i] != wr[i]) {
+            kprintf("disktest: FAIL (verify LBA %u, offset %lu)\n",
+                    lba, (uint64_t)i);
+            return;
+        }
+    }
+    kprintf("disktest: PASS (ATA PIO write/read/flush, LBA28 LBA %u)\n", lba);
+}
+
 static void cmd_uptime(void)
 {
     uint32_t t = timer_ticks();
@@ -629,6 +708,14 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "vmmtest") == 0) {
         cmd_vmmtest();
+        return 0;
+    }
+    if (strcmp(cmd, "disk") == 0) {
+        cmd_disk();
+        return 0;
+    }
+    if (strcmp(cmd, "disktest") == 0) {
+        cmd_disktest();
         return 0;
     }
     if (strcmp(cmd, "init") == 0) {

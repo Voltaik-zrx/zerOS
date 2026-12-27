@@ -10,6 +10,8 @@ BUILD   := build
 ISODIR  := $(BUILD)/isodir
 KERNEL  := $(BUILD)/zerox.elf
 ISO     := $(BUILD)/zeros.iso
+DISKIMG := $(BUILD)/zeros-disk.img
+QEMU_DISK := -drive file=$(DISKIMG),format=raw,if=ide,index=0,media=disk,snapshot=on
 
 CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
@@ -29,6 +31,7 @@ C_SOURCES := \
 	kernel/lib/string.c \
 	kernel/lib/kprintf.c \
 	kernel/drivers/console.c \
+	kernel/drivers/ata.c \
 	kernel/mm/pmm.c \
 	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \
@@ -68,6 +71,7 @@ USER_PROGS   := init child sh cat ls
 USER_ELFS    := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 USER_COMMON_OBJS := $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o
 INITRAMFS_SRC := $(shell find initramfs -type f 2>/dev/null)
+DISKFILES_SRC := $(shell find diskfiles -type f 2>/dev/null)
 
 OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/initramfs_blob.o
 
@@ -127,6 +131,16 @@ $(BUILD)/initramfs_blob.c: $(BUILD)/initramfs.img scripts/embed_blob.py
 $(BUILD)/initramfs_blob.o: $(BUILD)/initramfs_blob.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# Raw test disk: a Zerofs image wrapped in an MBR, attached as primary master.
+$(BUILD)/diskfs.img: scripts/mkzerofs.py $(DISKFILES_SRC)
+	@rm -rf $(BUILD)/diskfs-root
+	@mkdir -p $(BUILD)/diskfs-root
+	@cp -r diskfiles/. $(BUILD)/diskfs-root/
+	python3 scripts/mkzerofs.py $@ $(BUILD)/diskfs-root
+
+$(DISKIMG): $(BUILD)/diskfs.img scripts/mkdiskimg.py
+	python3 scripts/mkdiskimg.py $@ $<
+
 iso: $(ISO)
 
 $(ISO): $(KERNEL) boot/grub/grub.cfg
@@ -135,13 +149,13 @@ $(ISO): $(KERNEL) boot/grub/grub.cfg
 	cp boot/grub/grub.cfg $(ISODIR)/boot/grub/grub.cfg
 	grub2-mkrescue -o $@ $(ISODIR) >/dev/null 2>&1
 
-run: $(ISO)
-	$(QEMU) -cdrom $(ISO) -m 64M -serial stdio -display gtk
+run: $(ISO) $(DISKIMG)
+	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) -m 64M -serial stdio -display gtk
 
-run-headless: $(ISO)
-	$(QEMU) -cdrom $(ISO) -m 64M -serial stdio -monitor none -display none
+run-headless: $(ISO) $(DISKIMG)
+	$(QEMU) -cdrom $(ISO) $(QEMU_DISK) -m 64M -serial stdio -monitor none -display none
 
-test: $(ISO)
+test: $(ISO) $(DISKIMG)
 	./scripts/test.sh
 
 clean:

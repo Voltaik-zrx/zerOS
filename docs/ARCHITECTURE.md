@@ -10,7 +10,7 @@ Zerox, Linux'un katmanlı yapısını örnek alan monolitik bir çekirdektir. Am
 | `mm/` | `kernel/mm/pmm.c`, `vmm.c`, `kheap.c`; ileride slab ve geri verilebilir heap |
 | `kernel/` (sched, fork, signal) | `kernel/proc/` — görevler, zamanlayıcı, ELF64 yükleyici, `fork`/`exec`/`waitpid`, sistem çağrıları; sinyaller ileride |
 | `fs/` | `kernel/fs/` — VFS düğüm ağacı, salt okunur Zerofs initramfs ve başvuru sayımlı `struct file` fd nesneleri; ileride yazılabilir Zerofs/ATA |
-| `drivers/` | `kernel/drivers/` — konsol; ileride ATA/klavye/seri sürücüleri |
+| `drivers/` | `kernel/drivers/` — konsol ve ATA PIO disk sürücüsü |
 | `lib/` | `kernel/lib/` — `string`, `kprintf` |
 | kabuk / betik dili | `kernel/zbash/` — şimdilik çekirdek içi; ileride kullanıcı alanına taşınacak; `userland/sh.c` basit kullanıcı kabuğu |
 | kullanıcı alanı (`init`, kabuk, WM) | `userland/` — statik `init`/`child`/`sh`/`cat`/`ls`; ileride `zwm` terminal pencere yöneticisi |
@@ -25,7 +25,7 @@ Monolitik çekirdek tercih edildi: düşük RAM'de modül yükleme ve dinamik ba
 4. PAE (CR4.PAE), EFER.LME, CR3 ve CR0.PG açılır; geçici GDT yüklenip `0x08` 64-bit kod segmentine uzak sıçrama yapılır.
 5. `long_mode_start` (`.code64`) veri segmentlerini `0x10` yapar, 32 KiB çekirdek yığınını kurar ve `kernel_main(magic, mbi)` çağırır.
 
-Sayfa tabloları `boot.S` içinde kurulur; `paging.c` durumu doğrular, EFER.NXE'yi (CPU destekliyorsa) açar ve raporlar. `vmm.c` bu önyükleme tabloları üzerinde dinamik 4 KiB eşlemeler yönetir. `kernel_main` sırası: `vmm_init` → `kheap_init` → `zerofs_init(zeros_initramfs, zeros_initramfs_len)` → `proc_init`. Gelecekte çekirdek yüksek yarıya (higher-half) taşındığında başlangıç tabloları yine boot aşamasında kurulacak, çekirdek çalışma sonrasında VMM ile yönetilecektir.
+Sayfa tabloları `boot.S` içinde kurulur; `paging.c` durumu doğrular, EFER.NXE'yi (CPU destekliyorsa) açar ve raporlar. `vmm.c` bu önyükleme tabloları üzerinde dinamik 4 KiB eşlemeler yönetir. `kernel_main` sırası: `vmm_init` → `kheap_init` → `zerofs_init(zeros_initramfs, ...)` → `ata_init` → `zerofs_mount_first_partition("/disk")` → `proc_init`. Gelecekte çekirdek yüksek yarıya (higher-half) taşındığında başlangıç tabloları yine boot aşamasında kurulacak, çekirdek çalışma sonrasında VMM ile yönetilecektir.
 
 ## Bellek düzeni
 
@@ -64,14 +64,25 @@ Sayfa tabloları `boot.S` içinde kurulur; `paging.c` durumu doğrular, EFER.NXE
 - **IDT:** 256 giriş; 0–31 CPU istisnaları, 32–47 8259 PIC IRQ'ları (master `0x20`, slave `0x28`), 128 (`0x80`) DPL 3 sistem çağrısı kapısı. İstisna/IRQ kapıları `0x8E` (present, ring 0, interrupt gate); vektör 8 (`#DF`) IST1 kullanır, sistem çağrısı kapısı `0xEE` (DPL 3) kullanır.
 - **ISR kütükleri:** `isr_stubs.S` her vektör için hata kodu olan/olmayan kısayol üretir; ortak yol 15 GPR'yi `struct regs` düzeninde yığına iter, yığını 16 bayta hizalar, `isr_handler` çağırır ve `iretq` ile döner.
 - **Hata:** Çekirdek istisnaları vektör adı, hata kodu, RIP/CS/RFLAGS ve GPR'lerle dökülür; `#PF` ayrıca CR2'yi, hatanın türünü (not-present/protection, okuma/yazma, kullanıcı/çekirdek, reserved bit, komut getirme) ve `vmm_lookup` ile mevcut eşlemeyi raporlar; ardından `kpanic` eder. Ring 3'ten gelen istisnalar yalnız ilgili süreci sonlandırır.
-- **Sürücüler:** PIT kanal 0 mod 3, 100 Hz; PS/2 klavye IRQ1 + 256 baytlık ring buffer + US set-1 tuş haritası (Shift destekli); COM1 38400 8N1 anketli giriş/çıkış; VGA 0xB8000 metin tamponu, `0x3D4/0x3D5` imleç.
+- **Sürücüler:** PIT kanal 0 mod 3, 100 Hz; PS/2 klavye IRQ1 + 256 baytlık ring buffer + US set-1 tuş haritası (Shift destekli); COM1 38400 8N1 anketli giriş/çıkış; ATA primary bus PIO (bkz. yukarıda); VGA 0xB8000 metin tamponu, `0x3D4/0x3D5` imleç.
 
 ## Sanal dosya sistemi ve Zerofs
 
 - **Düğüm ağacı:** `kernel/fs/vfs.c` kökü `/` olan ağaç düğümleri tutar (`struct vfs_node`: ad, tür `ZDT_DIR`/`ZDT_FILE`, veri işaretçisi, boyut, ebeveyn, çocuk/komşu bağları, yazılabilirlik). `vfs_lookup` mutlak ve göreli yolları, `.`/`..` bileşenlerini ve sondaki `/` kuralını çözer; `vfs_read_node` doğrudan imaj baytlarından okur; `vfs_build_path` `getcwd` için yolu kurar.
 - **Zerofs imajı:** `scripts/mkzerofs.py` initramfs ağacını ve `/bin` ELF'lerini sıralı bir ikili imaja paketler: 16 baytlık başlık (`"ZEROFS1\0"`, sürüm 1, giriş sayısı) ardından `[tür, yol_uzunluğu, veri_uzunluğu, yol, veri]` girişleri. `scripts/embed_blob.py` imajı `zeros_initramfs` sembolü olarak çekirdek görüntüsüne gömer. `kernel/fs/zerofs.c` imajı önyüklemede doğrular, düğümleri `kmalloc` ile kurar; dosya verileri imajın içine işaret eder (kopyalanmaz), bu yüzden VFS salt okunurdur.
 - **Dosya nesneleri ve fd'ler:** `struct file` (`kernel/fs/file.c`) başvuru sayımlıdır; düğüm + açık dosya konumu (`offset`) + erişim bayraklarını tutar ya da konsol akışıdır (0 giriş, 1/2 çıkış). Her görevin `fds[16]` tablosu ve `cwd` düğümü vardır. Yeni süreçler fd 0/1/2 için ayrı konsol nesneleri alır; `fork` fd'leri başvuru sayımıyla paylaşır (açık dosya konumu ortak kalır) ve `cwd`'yi kopyalar; `exec` fd'leri ve `cwd`'yi korur; süreç kapanışında ve zombi toplamada fd'ler bırakılır.
-- **Şimdilik sınırlar:** fs salt okunur; yazma `-EROFS` döner. Mount, boru, aygıt düğümleri, yazılabilir Zerofs/ramfs ve ATA sürücüsü henüz yoktur. `getdents` `struct zeros_dirent` dizilerini döndürür; küçük tampon `-EINVAL` olur.
+- **Disk mount:** Önyüklemede `ata_init` primary bus'taki sürcüleri IDENTIFY ile keşfeder (model ve LBA28 sektör sayısı; ATAPI algılanır ama kullanılmaz). `zerofs_mount_first_partition` ilk ATA diskin MBR'ini okur (imza 0x55AA, 0x1BE'de 4 giriş), 0x83 tipli ilk bölümü seçer ve bölüm başından en fazla 128 sektörü (64 KiB) PIO ile kheap'e kopyalar; imaj doğrulanır ve ağaca `/disk` (mount noktası yoksa oluşturulur) altına eklenir. Bölüm imajı bellekte kalır — dosya verileri ona işaret eder. Disk yoksa mount atlanır, önyükleme initramfs ile devam eder.
+- **Şimdilik sınırlar:** fs salt okunur; yazma `-EROFS` döner. Tek bölüm, tek sabit mount noktası (`/disk`), MBR only (GPT yok), boru, aygıt düğümleri ve yazılabilir Zerofs/ramfs henüz yoktur. `getdents` `struct zeros_dirent` dizilerini döndürür; küçük tampon `-EINVAL` olur.
+
+## ATA sürücüsü
+
+`kernel/drivers/ata.c` primary ATA bus'ında (I/O `0x1F0..0x1F7`, control `0x3F6`) anketli PIO sürücüsüdür:
+
+- **IDENTIFY (0xEC):** master/slave sürücü seçimi sonrası LBA mid/hi baytlarıyla ATA/ATAPI ayrımı yapılır; model dizgisi (word 27..46, bayt takaslı) ve LBA28 sektör sayısı (word 60/61) okunur. Boş slot 0xFF/0x00 status ile ayırt edilir.
+- **Okuma/yazma:** LBA28 adresleme (`READ SECTORS` 0x20 / `WRITE SECTORS` 0x30), komut başına en fazla 256 sektör; her sektör öncesi BSY/DRQ bekleme (sınırlı döngü, hata/timeout dönüşü). Yazma sonrası `FLUSH CACHE` (0xE7) ile sürücü önbelleği taflenir. Sektör sınırı aşımı ve ATAPI reddi denetlenir.
+- **Bekleme:** ~400ns gecikmeler alternatif status okumasıyla; IRQ14/15 ve DMA henüz kullanılmaz (QEMU ve küçük makinelerde anket yeterli).
+- **MBR:** `ata_get_partition` sektör 0'ı okur, 0x55AA imzasını ve 4 bölümlük tabloyu doğrular; tip 0x05/0x0F (extended) ve 0xEE (GPT koruyucu) atlanır.
+- **Test diski:** `scripts/mkdiskimg.py`, `scripts/mkzerofs.py` ile üretilen disk imajını 128 sektörük ham diske sarar (bölüm 1: tip 0x83, LBA 1'den 127 sektör). QEMU'da primary master olarak bağlanır; `disktest` son sektörde pattern yaz/oku/doğrula yapar (`snapshot=on` sayesinde imaj dosyası bozulmaz).
 
 ## Süreçler, kullanıcı alanı ve sistem çağrıları
 

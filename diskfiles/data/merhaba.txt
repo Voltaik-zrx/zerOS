@@ -1,0 +1,2 @@
+Merhaba disk dosya sistemi!
+Bu dosya /disk/data/merhaba.txt icinde.

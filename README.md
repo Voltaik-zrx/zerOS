@@ -22,6 +22,10 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - `kernel/fs/zerofs.c`: çekirdeğe gömülü salt okunur Zerofs imajını (`scripts/mkzerofs.py`, `scripts/embed_blob.py`) ayrıştırıp düğüm ağacına yükler; dosya baytları imajdan kopyalanmadan gösterilir
   - `kernel/fs/file.c`: başvuru sayımlı dosya tanımlayıcı nesneleri (`struct file`); görev başına 16 fd, 0/1/2 konsol akışları, `fork` ile paylaşılan açık dosya konumu (offset)
   - initramfs: `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
+- **ATA sürücüsü ve disk mount:**
+  - `kernel/drivers/ata.c`: primary bus ATA PIO sürücüsü — IDENTIFY (model/sektör sayısı), LBA28 sektör okuma/yazma + FLUSH CACHE, BSY/DRQ bekleme (anketli, IRQ14/DMA yok), MBR bölüm tablosu ayrıştırma
+  - Önyüklemede ilk ATA diskin MBR'i taranır, 0x83 (Linux) bölümündeki Zerofs imajı belleğe okunup `/disk` altına bağlanır (`zerofs_mount_first_partition`); disk yoksa atlanır
+  - Test diski `scripts/mkdiskimg.py` ile üretilir (MBR + Zerofs imajı) ve QEMU'da primary master olarak bağlanır (`make test` kapsamında)
 - **Süreçler ve kullanıcı alanı:**
   - görev başına özel PML4 (kullanıcı yuvaları 1..255, çekirdek yuvaları paylaşımlı), 16 KiB çekirdek yığını ve TSS `rsp0`
   - ELF64 yükleyici; VFS'teki `/bin/*` ikilileri (ayrı sayfa hizalı RX/RO/RW segmentleri, kullanıcı yığını); `exec`/`execve` dosya yolunu çözer, `argv`'yi yeni kullanıcı yığınına yazar, `main(argc, argv)` alır
@@ -37,7 +41,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`)
   - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read`, `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`
   - boru yardımcıları: `cat`, `wc`, `tr`, `grep`, `head`
-- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `init`, `sh`, `run <ad>`, `ps`, `uptime`, `clear`, `version`, `reboot`, `halt`
+- Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `disk`, `disktest`, `init`, `sh`, `run <ad>`, `ps`, `uptime`, `clear`, `version`, `reboot`, `halt`
 
 Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md).
 
@@ -51,7 +55,7 @@ cd ~/Projects/zerOS
 make              # build/zeros.iso üretir
 make run          # QEMU penceresi + seri konsol (gerçek VGA metin ekranı)
 make run-headless # ekransız, seri konsol terminalde
-make test         # seri + VMM/heap + VFS/ring-3 init + kullanıcı sh + PS/2 klavye + zbash testleri
+make test         # seri + VMM/heap + VFS/disk/ring-3 init + kullanıcı sh + PS/2 klavye + zbash testleri
 make clean
 ```
 
@@ -77,14 +81,17 @@ scripts/test.sh             uçtan uca duman testi
 scripts/test-keyboard.py    PS/2 klavye testi (QEMU sendkey)
 scripts/test-bash.sh        zbash dil testi (seri konsol)
 scripts/mkzerofs.py         initramfs ağacını Zerofs imajına paketleyen üretici
+scripts/mkdiskimg.py         Zerofs imajını MBR'li ham disk imajına saran üretici (test diski)
 scripts/embed_blob.py       ikili blob'u (Zerofs imajı) çekirdeğe gömen üretici
 initramfs/                  imaja giren metin dosyaları (/etc/motd, /etc/version, /readme.txt)
+diskfiles/                  test diskine giren dosyalar (/disk altına bağlanır)
 kernel/zerox.c              kernel_main ve önyükleme sırası
 kernel/shell.c              etkileşimli kabuk (zbash + çekirdek komutları)
 kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, yerleşikler
 kernel/fs/                  VFS düğüm ağacı, Zerofs imaj ayrıştırıcı, dosya tanımlayıcı nesneleri
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
+kernel/drivers/             birleşik konsol (VGA + seri), ATA PIO sürücüsü
 kernel/mm/                  PMM (bitmap), VMM (dinamik sayfa tabloları + adres alanları), kheap
 kernel/proc/                görevler, fd/cwd, zamanlayıcı, ELF64 yükleyici, sistem çağrıları
 userland/                   freestanding init/child/sh/cat/ls, crt0, syscall ve mini libc
@@ -97,7 +104,7 @@ kernel/include/zerox/       başlıklar
 ## Bilinen sınırlar (0.1.0)
 
 - Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
-- Dosya sistemi salt okunur Zerofs initramfs ile sınırlıdır: yazılabilir dosya sistemi, ramfs, ATA/disk sürücüsü, mount noktaları, boru (`pipe`), aygıt dosyaları, ağ ve terminal pencere yöneticisi henüz yok.
+- Dosya sistemi salt okunurdur: initramfs + MBR'deki ilk Zerofs bölümü (`/disk`). Yazılabilir dosya sistemi, ramfs, mount sistem çağrısı, çoklu/eşzamanlı mount, GPT, boru (`pipe`), aygıt dosyaları, ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü PIO/anketli ve LBA28 ile sınırlı (128 GiB'e kadar); IRQ14/15 ve DMA kullanılmaz.
 - Seri giriş anketle (polling) okunur; klavye kesmeyle gelir. Kullanıcı `read(0, ...)` giriş beklerken süreç `proc_sleep` ile uyur, böylece diğer kullanıcı görevleri çalışmaya devam eder.
 - Kheap 64 KiB sanal pencerede başlar ve talep geldikçe VMM ile büyür; hazırda bekleyen sayfa havuzu veya slab önbellek yoktur, büyüyen heap sayfaları geri verilmez.
 - Çekirdek hâlâ 1 MiB'de kimlik eşlemeli çalışır; yüksek yarıya (higher-half) taşınmadı. Düşük 1 GiB eşlemesi kullanıcı adres alanlarına süpervizör olarak paylaştırılır, ring 3 erişemez.

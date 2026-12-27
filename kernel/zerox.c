@@ -14,6 +14,7 @@
 #include <zerox/shell.h>
 #include <zerox/proc.h>
 #include <zerox/vfs.h>
+#include <zerox/ata.h>
 #include <zerox/version.h>
 #include <zerox/io.h>
 
@@ -70,6 +71,10 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     vmm_init();
     kheap_init();
     zerofs_init(zeros_initramfs, zeros_initramfs_len);
+    ata_init();
+    if (zerofs_mount_first_partition("/disk") != 0) {
+        kprintf("[vfs] no Zerofs disk partition found; /disk not mounted\n");
+    }
     proc_init();
     kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 

@@ -5,12 +5,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ISO="build/zeros.iso"
+DISK="build/zeros-disk.img"
 OUT="build/test-output.log"
 mkdir -p build
 
-if [ ! -f "$ISO" ]; then
+if [ ! -f "$ISO" ] || [ ! -f "$DISK" ]; then
     make iso
 fi
+
+DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" -boot order=d)
 
 # Give the timer a moment before running the commands.
 (
@@ -27,6 +30,10 @@ fi
     sleep 0.1
     printf 'vmmtest\n'
     sleep 0.3
+    printf 'disk\n'
+    sleep 0.2
+    printf 'disktest\n'
+    sleep 0.3
     printf 'init\n'
     sleep 2.5
     printf 'run sh\n'
@@ -34,6 +41,16 @@ fi
     printf 'ls /bin\n'
     sleep 0.2
     printf 'cat /etc/motd\n'
+    sleep 0.2
+    printf 'ls /disk\n'
+    sleep 0.2
+    printf 'cat /disk/readme.txt\n'
+    sleep 0.2
+    printf 'cd /disk/data\n'
+    sleep 0.2
+    printf 'cat merhaba.txt\n'
+    sleep 0.2
+    printf 'cd /\n'
     sleep 0.2
     printf 'pwd\n'
     sleep 0.2
@@ -54,7 +71,7 @@ fi
     printf 'boguscmd\n'
     sleep 0.1
     printf 'reboot\n'
-) | timeout 20 qemu-system-x86_64 -cdrom "$ISO" -m 64M -serial stdio -monitor none -display none -no-reboot >"$OUT" 2>&1 || true
+) | timeout 20 qemu-system-x86_64 -cdrom "$ISO" "${DISK_ARGS[@]}" -m 64M -serial stdio -monitor none -display none -no-reboot >"$OUT" 2>&1 || true
 
 cat "$OUT"
 
@@ -78,6 +95,8 @@ check "vmm: dynamic 4 KiB mappings ready"
 check "NX=on"
 check "heap: 0x"
 check "[vfs] Zerofs initramfs:"
+check "[ata] primary master: \"QEMU HARDDISK\""
+check "[vfs] mounted disk Zerofs at /disk"
 check "interrupts enabled"
 check "zerox> help"
 check "Zerox kernel shell commands:"
@@ -85,6 +104,9 @@ check "ZerOS 0.1.0 / Zerox 0.1.0"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
 check "vmmtest: PASS"
+check "disktest: PASS (ATA PIO write/read/flush"
+check "part1: type=0x83 start=1 sectors=127"
+check "disk: Zerofs partition mounted at /disk"
 check "address space clone"
 check "user: started init as pid 1"
 check "init: hello from ring 3, pid=1 ppid=0"
@@ -93,6 +115,7 @@ check "init: brk ok"
 check "init: mmap ok"
 check "init: vfs read/stat/lseek/getdents ok"
 check "init: cwd and relative paths ok"
+check "init: disk fs ok"
 check "init: fork shares file offsets ok"
 check "init: fork+wait ok status=42"
 check "child: exec ok pid="
@@ -111,6 +134,13 @@ check "user: started sh as pid "
 check "sh: ZerOS user shell (type 'help' for commands)"
 check "zsh> ls /bin"
 check "zsh> cat /etc/motd"
+check "zsh> ls /disk"
+check "zsh> cat /disk/readme.txt"
+check "ZerOS disk fs ready"
+check "zsh> cd /disk/data"
+check "zsh> cat merhaba.txt"
+check "Merhaba disk dosya sistemi!"
+check "zsh> cd /"
 check "zsh> pwd"
 check "zsh> cd /etc"
 check "zsh> cat version"

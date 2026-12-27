@@ -146,6 +146,12 @@ int tcsetpgrp(int fd, int pgid)
     return (int)syscall6(SYS_TCSETPGRP, fd, pgid, 0, 0, 0, 0);
 }
 
+int mount(int drive, int partition, const char *mountpoint)
+{
+    return (int)syscall6(SYS_MOUNT, drive, partition, (long)mountpoint,
+                         0, 0, 0);
+}
+
 void _exit(int status)
 {
     syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);

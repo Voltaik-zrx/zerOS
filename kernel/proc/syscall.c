@@ -711,6 +711,17 @@ void syscall_dispatch(struct regs *r)
         ret = (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL)
             ? -ZE_INVAL : proc_tcsetpgrp((int)a1, (int)a2);
         break;
+    case SYS_MOUNT: {
+        char mountpoint[ZEROS_PATH_MAX];
+        if (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL) {
+            ret = -ZE_INVAL;
+        } else if (copy_user_string(mountpoint, a3, sizeof(mountpoint)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = zerofs_mount_partition((int)a1, (int)a2, mountpoint);
+        }
+        break;
+    }
     default:
         (void)a5;
         (void)a6;

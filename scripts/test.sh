@@ -42,6 +42,10 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" 
     sleep 2.5
     printf 'run sh\n'
     sleep 0.4
+    printf 'mount 0 1 /disk3\n'
+    sleep 0.3
+    printf 'cat /disk3/readme.txt\n'
+    sleep 0.2
     printf 'echo pipeline-ok | cat\n'
     sleep 0.5
     printf 'cat /etc/motd | child\n'
@@ -192,6 +196,7 @@ check "init: address space isolation ok"
 check "init: kernel page protection ok"
 check "init: process group/session setup ok"
 check "init: process-group signal/terminal owner ok"
+check "init: mount syscall and duplicate/argument checks ok"
 check "init: stop/continue waitpid semantics ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
@@ -199,6 +204,9 @@ check "init: ALL TESTS PASSED"
 check "user: pid 1 exited with status 0"
 check "user: started sh as pid "
 check "sh: ZerOS user shell (type 'help' for commands)"
+check "mounted /disk3"
+check "zsh> cat /disk3/readme.txt"
+check "ZerOS disk fs ready"
 check "zsh> echo pipeline-ok | cat"
 check "pipeline-ok"
 check "zsh> cat /etc/motd | child"

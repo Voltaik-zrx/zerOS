@@ -21,9 +21,24 @@
 #include <zerox/kprintf.h>
 #include <zerox/kheap.h>
 #include <zerox/ata.h>
+#include <zeros/abi.h>
 #include <zeros/syscall.h>
 
 #define DISK_MOUNT_MAX_SECTORS 128
+#define MOUNT_MAX 16
+
+static char mounted_paths[MOUNT_MAX][ZEROS_PATH_MAX];
+static uint32_t mounted_path_count;
+
+static int mountpoint_in_use(const char *mountpoint)
+{
+    for (uint32_t i = 0; i < mounted_path_count; i++) {
+        if (strcmp(mounted_paths[i], mountpoint) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -291,8 +306,21 @@ invalid_image:
 int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
                       const char *mountpoint)
 {
-    if (part_sectors == 0) {
+    if (part_sectors == 0 || mountpoint == NULL || mountpoint[0] != '/') {
         return -ZE_INVAL;
+    }
+    if (mountpoint_in_use(mountpoint)) {
+        return -ZE_EXIST;
+    }
+    if (mounted_path_count >= MOUNT_MAX) {
+        return -ZE_NOSPC;
+    }
+    if (strlen(mountpoint) >= ZEROS_PATH_MAX) {
+        return -ZE_NAMETOOLONG;
+    }
+    struct vfs_node *existing = NULL;
+    if (vfs_lookup(vfs_root(), mountpoint, &existing) == 0) {
+        return -ZE_EXIST;
     }
     if (part_sectors > DISK_MOUNT_MAX_SECTORS) {
         part_sectors = DISK_MOUNT_MAX_SECTORS;   /* 64 KiB is plenty for now */
@@ -316,8 +344,28 @@ int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
     int rc = zerofs_mount_image(buf, part_sectors * 512u, mountpoint);
     if (rc != 0) {
         kfree(buf);
+    } else {
+        strcpy(mounted_paths[mounted_path_count++], mountpoint);
     }
     return rc;
+}
+
+int zerofs_mount_partition(int drive, int partition, const char *mountpoint)
+{
+    if (drive < 0 || drive >= ATA_MAX_DRIVES || partition < 1 || partition > 4 ||
+        mountpoint == NULL) {
+        return -ZE_INVAL;
+    }
+    uint32_t lba = 0;
+    uint32_t sectors = 0;
+    uint8_t type = 0;
+    if (ata_get_partition(drive, partition - 1, &lba, &sectors, &type) != 0) {
+        return -ZE_NOENT;
+    }
+    if (type == 0x05 || type == 0x0F || type == 0xEE) {
+        return -ZE_INVAL;
+    }
+    return zerofs_mount_disk(drive, lba, sectors, mountpoint);
 }
 
 /* Scan the MBR of the first present ATA disk and mount the first Linux-type

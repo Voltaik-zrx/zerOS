@@ -53,7 +53,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Sistem çağrıları: `open`, `close`, `lseek`, `stat`, `getdents`, `chdir`, `getcwd`; `exec`/`execve` ile dosyadan yükleme ve `argc`/`argv` aktarımı; giriş bekleyen konsol okuması `proc_sleep` ile zamanlayıcı dostu
 - [x] Kullanıcı alanı: `/bin/init` VFS/fd/cwd/argv/pipe testleri, `/bin/sh` satır düzenlemeli kullanıcı kabuğu (yerleşikler + harici `fork`/`execve`/`waitpid` ve iki komutlu pipeline), `/bin/cat`, `/bin/ls`
 - [x] ATA PIO sürücüsü (primary bus, IDENTIFY, LBA28 okuma/yazma/flush, anketli) ve MBR bölüm ayrıştırma (2026-12-26); ilk ATA diskin 0x83 bölümündeki Zerofs imajı önyüklemede `/disk`'e bağlanır; `disk`/`disktest` çekirdek komutları, QEMU test diski (`scripts/mkdiskimg.py`)
-- [ ] Mount sistem çağrısı / kullanıcı alanından mount, çoklu bölüm, GPT
+- [x] Mount syscall + `/bin/mount DRIVE PARTITION MOUNTPOINT`; farklı MBR bölümünü kullanıcı alanından ayrı VFS yoluna bağlama (QEMU ring-3 testi)
+- [ ] Çoklu bölüm listeleme/keşfi ve GPT ayrıştırma
 - [ ] `/proc` benzeri bilgi düğümleri
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [ ] Yazılabilir Zerofs/ramfs, IRQ14/15 ve DMA tabanlı ATA, RAM disk

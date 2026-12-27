@@ -189,7 +189,7 @@ static void cmd_help(void)
     kprintf("  disktest        ATA PIO write/read/flush self-test\n");
     kprintf("  init            run /bin/init userland self-test\n");
     kprintf("  sh              run /bin/sh interactive user shell\n");
-    kprintf("  run <name>      run /bin/<name> (init, child, sh, cat, ls)\n");
+    kprintf("  run <name>      run /bin/<name> (init, child, sh, cat, ls, mount)\n");
     kprintf("  ps              list processes\n");
     kprintf("  uptime          time since boot (PIT ticks)\n");
     kprintf("  clear           clear VGA text screen\n");

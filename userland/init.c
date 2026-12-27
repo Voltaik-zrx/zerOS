@@ -220,6 +220,29 @@ int main(void)
         }
     }
 
+    if (mount(0, 1, "/disk2") != 0) {
+        fail("mount syscall");
+    }
+    if (mount(0, 1, "/disk2") != -ZE_EXIST ||
+        mount(9, 1, "/invalid-drive") != -ZE_INVAL ||
+        mount(0, 1, (const char *)0x100000) != -ZE_FAULT) {
+        fail("mount validation");
+    }
+    fd = open("/disk2/readme.txt", ZO_RDONLY);
+    if (fd < 0) {
+        fail("open syscall-mounted partition");
+    }
+    {
+        char mount_buf[32];
+        long mount_len = read(fd, mount_buf, sizeof(mount_buf));
+        close(fd);
+        if (mount_len != 20 ||
+            memcmp(mount_buf, "ZerOS disk fs ready\n", 20) != 0) {
+            fail("read syscall-mounted partition");
+        }
+    }
+    puts("init: mount syscall and duplicate/argument checks ok\n");
+
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);
     if (fd < 0) {

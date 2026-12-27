@@ -36,6 +36,7 @@
 #define SYS_SIGRETURN 32
 #define SYS_TCGETPGRP 33
 #define SYS_TCSETPGRP 34
+#define SYS_MOUNT     35
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0

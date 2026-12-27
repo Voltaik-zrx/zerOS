@@ -3,6 +3,7 @@
 #include <zerox/console.h>
 #include <zerox/kheap.h>
 #include <zerox/string.h>
+#include <zerox/vfs.h>
 
 int zb_run_util(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv);
 
@@ -571,31 +572,65 @@ static int b_read(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 {
     int i = 1;
     int raw = 0;
-    if (i < argc && strcmp(argv[i], "-r") == 0) {
-        raw = 1;
-        i++;
+    const char *prompt = NULL;
+    while (i < argc) {
+        if (strcmp(argv[i], "-r") == 0) {
+            raw = 1;
+            i++;
+        } else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
+            prompt = argv[i + 1];
+            i += 2;
+        } else if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        } else {
+            break;
+        }
     }
-    if (ctx == NULL || ctx->in == NULL || ctx->in_pos >= ctx->in_len) {
-        return 1;
+    if (prompt != NULL) {
+        console_puts(prompt);
     }
 
     struct zb_buf line;
     zb_buf_init(&line);
-    while (ctx->in_pos < ctx->in_len) {
-        char c = ctx->in[ctx->in_pos++];
-        if (c == '\n') {
-            break;
+    if (ctx == NULL || ctx->in == NULL) {
+        if (sh->input_fn == NULL) {
+            zb_buf_free(&line);
+            return 1;
         }
-        if (c == '\\' && !raw && ctx->in_pos < ctx->in_len) {
-            char nx = ctx->in[ctx->in_pos];
-            if (nx == '\n') {
-                ctx->in_pos++;
+        char tmp[256];
+        int n = sh->input_fn(sh->input_ud, tmp, sizeof(tmp));
+        if (n < 0) {
+            zb_buf_free(&line);
+            return 1;
+        }
+        if (n > (int)sizeof(tmp) - 1) {
+            n = (int)sizeof(tmp) - 1;
+        }
+        for (int k = 0; k < n; k++) {
+            zb_buf_putc(&line, tmp[k]);
+        }
+    } else {
+        while (ctx->in_pos < ctx->in_len) {
+            char c = ctx->in[ctx->in_pos++];
+            if (c == '\n') {
+                break;
+            }
+            if (c == '\\' && !raw && ctx->in_pos < ctx->in_len) {
+                char nx = ctx->in[ctx->in_pos];
+                if (nx == '\n') {
+                    ctx->in_pos++;
+                    continue;
+                }
+                zb_buf_putc(&line, ctx->in[ctx->in_pos++]);
                 continue;
             }
-            zb_buf_putc(&line, ctx->in[ctx->in_pos++]);
-            continue;
+            zb_buf_putc(&line, c);
         }
-        zb_buf_putc(&line, c);
+    }
+    if (line.oom) {
+        zb_buf_free(&line);
+        return 1;
     }
     if (line.len > 0 && line.data[line.len - 1] == '\r') {
         line.len--;
@@ -859,6 +894,96 @@ static int b_source(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* current directory: cd / pwd                                        */
+/* ------------------------------------------------------------------ */
+
+static int b_pwd(struct zbash *sh, int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-P") != 0 && strcmp(argv[i], "-L") != 0) {
+            console_puts("bash: pwd: invalid option: ");
+            console_puts(argv[i]);
+            console_putc('\n');
+            return 2;
+        }
+    }
+    console_puts(sh->cwd[0] != '\0' ? sh->cwd : "/");
+    console_putc('\n');
+    return 0;
+}
+
+static int b_cd(struct zbash *sh, int argc, char **argv)
+{
+    int i = 1;
+    if (i < argc && strcmp(argv[i], "--") == 0) {
+        i++;
+    }
+    if (argc - i > 1) {
+        console_puts("bash: cd: too many arguments\n");
+        return 1;
+    }
+
+    const char *target;
+    int print_new = 0;
+
+    if (i >= argc) {
+        const char *home = zb_var_get(sh, "HOME");
+        target = (home != NULL && home[0] != '\0') ? home : "/";
+    } else if (strcmp(argv[i], "-") == 0) {
+        const char *old = zb_var_get(sh, "OLDPWD");
+        if (old == NULL || old[0] == '\0') {
+            console_puts("bash: cd: OLDPWD not set\n");
+            return 1;
+        }
+        target = old;
+        print_new = 1;
+    } else {
+        target = argv[i];
+    }
+
+    char resolved[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, target, resolved, sizeof(resolved)) != 0) {
+        console_puts("bash: cd: ");
+        console_puts(target);
+        console_puts(": File name too long\n");
+        return 1;
+    }
+
+    struct vfs_node *node = NULL;
+    if (vfs_lookup(vfs_root(), resolved, &node) != 0 || node == NULL) {
+        console_puts("bash: cd: ");
+        console_puts(target);
+        console_puts(": No such file or directory\n");
+        return 1;
+    }
+    if (node->type != ZDT_DIR) {
+        console_puts("bash: cd: ");
+        console_puts(target);
+        console_puts(": Not a directory\n");
+        return 1;
+    }
+
+    char oldcwd[ZEROS_PATH_MAX];
+    size_t olen = strlen(sh->cwd);
+    if (olen >= sizeof(oldcwd)) {
+        olen = sizeof(oldcwd) - 1;
+    }
+    memcpy(oldcwd, sh->cwd, olen);
+    oldcwd[olen] = '\0';
+
+    size_t rlen = strlen(resolved);
+    memcpy(sh->cwd, resolved, rlen + 1);
+    (void)zb_var_set(sh, "OLDPWD", oldcwd);
+    (void)zb_var_set(sh, "PWD", sh->cwd);
+
+    if (print_new) {
+        console_puts(sh->cwd);
+        console_putc('\n');
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* dispatcher                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -922,6 +1047,12 @@ int zb_run_builtin(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
     if (strcmp(cmd, "source") == 0 || strcmp(cmd, ".") == 0) {
         return b_source(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "cd") == 0) {
+        return b_cd(sh, argc, argv);
+    }
+    if (strcmp(cmd, "pwd") == 0) {
+        return b_pwd(sh, argc, argv);
     }
 
     int util = zb_run_util(sh, ctx, argc, argv);

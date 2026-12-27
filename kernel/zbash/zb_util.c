@@ -578,14 +578,103 @@ int zb_func_set(struct zbash *sh, const char *name, const char *body)
 /* RAM files                                                          */
 /* ------------------------------------------------------------------ */
 
-struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name)
+/* Resolve name against the shell's current directory into a canonical
+ * absolute path (components '.', '..' and repeated slashes normalized).
+ * Lexical only: the result need not exist yet, so it also serves writes. */
+int zb_path_resolve(struct zbash *sh, const char *name, char *out, size_t cap)
+{
+    if (name == NULL || name[0] == '\0' || out == NULL || cap < 2) {
+        return -1;
+    }
+
+    char norm[ZEROS_PATH_MAX];
+    size_t nlen = 0;
+    const char *p = name;
+
+    if (name[0] == '/') {
+        norm[0] = '/';
+        nlen = 1;
+    } else {
+        const char *base = (sh != NULL && sh->cwd[0] == '/') ? sh->cwd : "/";
+        size_t blen = strlen(base);
+        if (blen == 0 || blen >= sizeof(norm) || base[0] != '/') {
+            return -1;
+        }
+        memcpy(norm, base, blen);
+        nlen = blen;
+    }
+
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        size_t clen = (size_t)(p - start);
+        if (clen == 1 && start[0] == '.') {
+            continue;
+        }
+        if (clen == 2 && start[0] == '.' && start[1] == '.') {
+            if (nlen > 1) {
+                while (nlen > 1 && norm[nlen - 1] != '/') {
+                    nlen--;
+                }
+                if (nlen > 1) {
+                    nlen--;
+                }
+                norm[nlen] = '\0';
+            }
+            continue;
+        }
+        if (nlen > 1) {
+            if (nlen + 1 >= sizeof(norm)) {
+                return -1;
+            }
+            norm[nlen++] = '/';
+        }
+        if (nlen + clen >= sizeof(norm)) {
+            return -1;
+        }
+        memcpy(norm + nlen, start, clen);
+        nlen += clen;
+        norm[nlen] = '\0';
+    }
+
+    norm[nlen] = '\0';
+    if (nlen == 0) {
+        norm[0] = '/';
+        norm[1] = '\0';
+        nlen = 1;
+    }
+    if (nlen + 1 > cap) {
+        return -1;
+    }
+    memcpy(out, norm, nlen + 1);
+    return 0;
+}
+
+static struct zb_ramfile *file_find_abs(struct zbash *sh, const char *path)
 {
     for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
-        if (strcmp(f->name, name) == 0) {
+        if (strcmp(f->name, path) == 0) {
             return f;
         }
     }
     return NULL;
+}
+
+struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name)
+{
+    char path[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return NULL;
+    }
+    return file_find_abs(sh, path);
 }
 
 void zb_file_clear(struct zb_ramfile *f)
@@ -611,15 +700,20 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
         return -1;
     }
 
+    char path[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return -1;
+    }
+
     const uint8_t *data;
     size_t n;
-    struct zb_ramfile *f = zb_file_find(sh, name);
+    struct zb_ramfile *f = file_find_abs(sh, path);
     if (f != NULL) {
         data = (const uint8_t *)(f->data != NULL ? f->data : "");
         n = f->len;
     } else {
         struct vfs_node *node = NULL;
-        if (vfs_lookup(vfs_root(), name, &node) != 0 || node == NULL) {
+        if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL) {
             return -1;
         }
         if (node->type == ZDT_DIR) {
@@ -656,11 +750,15 @@ int zb_input_exists(struct zbash *sh, const char *name, int *is_dir)
     if (name == NULL || name[0] == '\0') {
         return 0;
     }
-    if (zb_file_find(sh, name) != NULL) {
+    char path[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return 0;
+    }
+    if (file_find_abs(sh, path) != NULL) {
         return 1;
     }
     struct vfs_node *node = NULL;
-    if (vfs_lookup(vfs_root(), name, &node) != 0 || node == NULL) {
+    if (vfs_lookup(vfs_root(), path, &node) != 0 || node == NULL) {
         return 0;
     }
     if (is_dir != NULL) {
@@ -671,7 +769,11 @@ int zb_input_exists(struct zbash *sh, const char *name, int *is_dir)
 
 struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate)
 {
-    struct zb_ramfile *f = zb_file_find(sh, name);
+    char path[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, name, path, sizeof(path)) != 0) {
+        return NULL;
+    }
+    struct zb_ramfile *f = file_find_abs(sh, path);
     if (f != NULL) {
         if (truncate) {
             zb_file_clear(f);
@@ -679,11 +781,18 @@ struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate
         return f;
     }
 
+    /* Never let a RAM file shadow an existing VFS directory. */
+    struct vfs_node *node = NULL;
+    if (vfs_lookup(vfs_root(), path, &node) == 0 && node != NULL &&
+        node->type == ZDT_DIR) {
+        return NULL;
+    }
+
     f = (struct zb_ramfile *)kmalloc(sizeof(*f));
     if (f == NULL) {
         return NULL;
     }
-    f->name = zb_strdup(name);
+    f->name = zb_strdup(path);
     if (f->name == NULL) {
         kfree(f);
         return NULL;

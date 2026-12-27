@@ -3,6 +3,7 @@
 #include <zerox/console.h>
 #include <zerox/kheap.h>
 #include <zerox/string.h>
+#include <zerox/vfs.h>
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                            */
@@ -610,6 +611,350 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* ls                                                                 */
+/* ------------------------------------------------------------------ */
+
+#define LS_MAX_ENTRIES 192
+
+struct ls_entry {
+    const char *name;
+    int is_dir;
+    uint64_t size;
+};
+
+static void ls_add(struct ls_entry *e, int *n, const char *name, int is_dir,
+                   uint64_t size)
+{
+    for (int i = 0; i < *n; i++) {
+        if (strcmp(e[i].name, name) == 0) {
+            /* A RAM file shadows a same-named read-only VFS file. */
+            e[i].is_dir = is_dir;
+            e[i].size = size;
+            return;
+        }
+    }
+    if (*n >= LS_MAX_ENTRIES) {
+        return;
+    }
+    e[*n].name = name;
+    e[*n].is_dir = is_dir;
+    e[*n].size = size;
+    (*n)++;
+}
+
+static void ls_sort(struct ls_entry *e, int n)
+{
+    for (int i = 1; i < n; i++) {
+        struct ls_entry tmp = e[i];
+        int j = i;
+        while (j > 0 && strcmp(e[j - 1].name, tmp.name) > 0) {
+            e[j] = e[j - 1];
+            j--;
+        }
+        e[j] = tmp;
+    }
+}
+
+static int ls_direct_child(const char *file, const char *dir,
+                           const char **base)
+{
+    if (strcmp(dir, "/") == 0) {
+        if (file[0] != '/' || file[1] == '\0' ||
+            strchr(file + 1, '/') != NULL) {
+            return 0;
+        }
+        *base = file + 1;
+        return 1;
+    }
+    size_t dl = strlen(dir);
+    if (strncmp(file, dir, dl) != 0 || file[dl] != '/') {
+        return 0;
+    }
+    const char *name = file + dl + 1;
+    if (name[0] == '\0' || strchr(name, '/') != NULL) {
+        return 0;
+    }
+    *base = name;
+    return 1;
+}
+
+static void ls_print_entry(const struct ls_entry *e, int longfmt, int markdirs)
+{
+    if (longfmt) {
+        console_putc(e->is_dir ? 'd' : '-');
+        console_putc(' ');
+        struct zb_buf b;
+        zb_buf_init(&b);
+        zb_buf_put_u64(&b, e->size, 10, 0);
+        const char *num = zb_buf_cstr(&b);
+        size_t nl = strlen(num);
+        for (size_t k = nl; k < 8; k++) {
+            console_putc(' ');
+        }
+        console_puts(num);
+        zb_buf_free(&b);
+        console_putc(' ');
+    }
+    console_puts(e->name);
+    if (e->is_dir && markdirs) {
+        console_putc('/');
+    }
+    console_putc('\n');
+}
+
+static void ls_list_dir(struct zbash *sh, struct vfs_node *dir,
+                        const char *resolved, int longfmt, int showall,
+                        int markdirs)
+{
+    struct ls_entry entries[LS_MAX_ENTRIES];
+    int n = 0;
+
+    if (showall) {
+        ls_add(entries, &n, ".", 1, 0);
+        ls_add(entries, &n, "..", 1, 0);
+    }
+    for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+        ls_add(entries, &n, c->name, c->type == ZDT_DIR,
+               c->type == ZDT_FILE ? c->size : 0);
+    }
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        const char *base = NULL;
+        if (ls_direct_child(f->name, resolved, &base)) {
+            ls_add(entries, &n, base, 0, f->len);
+        }
+    }
+    ls_sort(entries, n);
+    for (int i = 0; i < n; i++) {
+        ls_print_entry(&entries[i], longfmt, markdirs);
+    }
+}
+
+/* Console-backed path completion for the interactive line editor (shell.c).
+ * `word` is the current shell word. Writes the completed replacement word
+ * into out (including any trailing '/' for a unique directory). Return:
+ *   0 = no match
+ *   1 = single match completed (out set; *is_dir reports directory)
+ *   2 = several matches with no common-prefix progress; candidates were
+ *       printed to the console, one per line
+ *   3 = several matches; out holds the extended common prefix
+ */
+int zbash_complete_path(struct zbash *sh, const char *word, char *out,
+                        size_t cap, int *is_dir)
+{
+    if (is_dir != NULL) {
+        *is_dir = 0;
+    }
+    if (sh == NULL || word == NULL || out == NULL || cap < 2) {
+        return 0;
+    }
+
+    const char *slash = strchr(word, '/');
+    const char *last_slash = NULL;
+    while (slash != NULL) {
+        last_slash = slash;
+        slash = strchr(slash + 1, '/');
+    }
+    const char *base = word;
+    size_t prefix_len = 0;
+    char dirword[ZEROS_PATH_MAX];
+    if (last_slash != NULL) {
+        prefix_len = (size_t)(last_slash - word) + 1;
+        if (prefix_len >= sizeof(dirword)) {
+            return 0;
+        }
+        memcpy(dirword, word, prefix_len);
+        dirword[prefix_len] = '\0';
+        base = last_slash + 1;
+    } else {
+        dirword[0] = '.';
+        dirword[1] = '\0';
+    }
+
+    char resolved[ZEROS_PATH_MAX];
+    if (zb_path_resolve(sh, dirword, resolved, sizeof(resolved)) != 0) {
+        return 0;
+    }
+    struct vfs_node *dir = NULL;
+    if (vfs_lookup(vfs_root(), resolved, &dir) != 0 || dir == NULL ||
+        dir->type != ZDT_DIR) {
+        return 0;
+    }
+
+    struct ls_entry entries[LS_MAX_ENTRIES];
+    int n = 0;
+    size_t blen = strlen(base);
+    int show_hidden = (blen > 0 && base[0] == '.');
+
+    for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+        if (!show_hidden && c->name[0] == '.') {
+            continue;
+        }
+        if (strncmp(c->name, base, blen) != 0) {
+            continue;
+        }
+        ls_add(entries, &n, c->name, c->type == ZDT_DIR, 0);
+    }
+    for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        const char *child = NULL;
+        if (!ls_direct_child(f->name, resolved, &child)) {
+            continue;
+        }
+        if (!show_hidden && child[0] == '.') {
+            continue;
+        }
+        if (strncmp(child, base, blen) != 0) {
+            continue;
+        }
+        ls_add(entries, &n, child, 0, f->len);
+    }
+    if (n == 0) {
+        return 0;
+    }
+    ls_sort(entries, n);
+
+    size_t lcp = strlen(entries[0].name);
+    for (int i = 1; i < n; i++) {
+        const char *nm = entries[i].name;
+        size_t j = 0;
+        while (j < lcp && nm[j] != '\0' && entries[0].name[j] == nm[j]) {
+            j++;
+        }
+        lcp = j;
+    }
+
+    if (n == 1) {
+        const char *nm = entries[0].name;
+        size_t nlen = strlen(nm);
+        size_t total = prefix_len + nlen + (entries[0].is_dir ? 1 : 0);
+        if (total + 1 > cap) {
+            return 0;
+        }
+        if (prefix_len > 0) {
+            memcpy(out, word, prefix_len);
+        }
+        memcpy(out + prefix_len, nm, nlen);
+        size_t pos = prefix_len + nlen;
+        if (entries[0].is_dir) {
+            out[pos++] = '/';
+        }
+        out[pos] = '\0';
+        if (is_dir != NULL) {
+            *is_dir = entries[0].is_dir;
+        }
+        return 1;
+    }
+
+    if (lcp > blen) {
+        size_t total = prefix_len + lcp;
+        if (total + 1 > cap) {
+            return 0;
+        }
+        if (prefix_len > 0) {
+            memcpy(out, word, prefix_len);
+        }
+        memcpy(out + prefix_len, entries[0].name, lcp);
+        out[total] = '\0';
+        return 3;
+    }
+
+    for (int i = 0; i < n; i++) {
+        console_puts(entries[i].name);
+        if (entries[i].is_dir) {
+            console_putc('/');
+        }
+        console_putc('\n');
+    }
+    return 2;
+}
+
+static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
+{
+    (void)ctx;
+    int longfmt = 0;
+    int showall = 0;
+    int markdirs = 0;
+    int i = 1;
+
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j] != '\0'; j++) {
+            char c = argv[i][j];
+            if (c == 'l') longfmt = 1;
+            else if (c == 'a') showall = 1;
+            else if (c == '1') { /* one entry per line is already the format */ }
+            else if (c == 'F') markdirs = 1;
+            else {
+                console_puts("ls: invalid option: -");
+                console_putc(c);
+                console_putc('\n');
+                return 2;
+            }
+        }
+        i++;
+    }
+
+    int nops = argc - i;
+    int status = 0;
+    int printed = 0;
+    int end = (nops == 0) ? i + 1 : argc;
+    for (int k = i; k < end; k++) {
+        const char *arg = (nops == 0) ? "." : argv[k];
+        char resolved[ZEROS_PATH_MAX];
+        if (zb_path_resolve(sh, arg, resolved, sizeof(resolved)) != 0) {
+            console_puts("ls: cannot access '");
+            console_puts(arg);
+            console_puts("': File name too long\n");
+            status = 1;
+            continue;
+        }
+        struct vfs_node *node = NULL;
+        int vfs_ok = vfs_lookup(vfs_root(), resolved, &node) == 0 &&
+                     node != NULL;
+        if (vfs_ok && node->type == ZDT_DIR) {
+            if (nops > 1) {
+                if (printed) {
+                    console_putc('\n');
+                }
+                console_puts(arg);
+                console_puts(":\n");
+            }
+            ls_list_dir(sh, node, resolved, longfmt, showall, markdirs);
+            printed = 1;
+            continue;
+        }
+
+        struct zb_ramfile *rf = zb_file_find(sh, arg);
+        uint64_t size = 0;
+        int is_dir = 0;
+        int exists = 0;
+        if (rf != NULL) {
+            exists = 1;
+            size = rf->len;
+        } else if (vfs_ok && node->type == ZDT_FILE) {
+            exists = 1;
+            size = node->size;
+        }
+        if (!exists) {
+            console_puts("ls: cannot access '");
+            console_puts(arg);
+            console_puts("': No such file or directory\n");
+            status = 1;
+            continue;
+        }
+        struct ls_entry e;
+        e.name = arg;
+        e.is_dir = is_dir;
+        e.size = size;
+        ls_print_entry(&e, longfmt, markdirs);
+        printed = 1;
+    }
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
 /* dispatcher                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -621,6 +966,9 @@ int zb_run_util(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     const char *cmd = argv[0];
     if (strcmp(cmd, "cat") == 0) {
         return u_cat(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "ls") == 0) {
+        return u_ls(sh, ctx, argc, argv);
     }
     if (strcmp(cmd, "wc") == 0) {
         return u_wc(sh, ctx, argc, argv);

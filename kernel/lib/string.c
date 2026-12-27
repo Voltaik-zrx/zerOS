@@ -96,3 +96,15 @@ char *strncpy(char *dst, const char *src, size_t n)
     }
     return dst;
 }
+
+char *strchr(const char *s, int c)
+{
+    char ch = (char)c;
+    while (*s != '\0') {
+        if (*s == ch) {
+            return (char *)s;
+        }
+        s++;
+    }
+    return ch == '\0' ? (char *)s : NULL;
+}

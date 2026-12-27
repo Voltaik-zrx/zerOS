@@ -58,6 +58,8 @@ void console_puts(const char *s)
 void console_clear(void)
 {
     vga_clear();
+    /* ANSI clear screen + home for serial/terminal emulators. */
+    serial_puts("\x1b[2J\x1b[H");
 }
 
 void console_set_color(uint8_t attr)

@@ -105,13 +105,13 @@ Konsol ayrıca iç içe bir **yakalama yığını** (`console_push_sink`/`consol
 
 ### zbash betik motoru
 
-Etkileşimli kabuk (`kernel/shell.c`) satırları 4 KiB biriktirir, `zbash_eval` çağırır ve eksik girdide `> ` devam istemine geçer. Dil çekirdeği (`kernel/zbash/`) proses gerektirmez:
+Etkileşimli kabuk (`kernel/shell.c`) satırları 4 KiB biriktirir, `zbash_eval` çağırır ve eksik girdide `> ` devam istemine geçer. `shell.c` ayrıca ANSI/PS/2 girdisini yorumlayan satır düzenleyiciyi, 16 komutluk RAM geçmişini, komut/yol sekme tamamlamasını ve `read` için etkileşimli satır okuma geri çağrısını (`zbash_set_input_cb`) sağlar. Dil çekirdeği (`kernel/zbash/`) proses gerektirmez:
 
 - **Ayrıştırma:** sözcüksel çözümleyici ham sözcükleri ve işleçleri üretir; özyinelemeli iniş ayrıştırıcı AST'yi çağrı başına arena'da kurar. Sözdizimi hataları `ZBASH_ERROR`, kapanmamış yapılar `ZBASH_INCOMPLETE` döndürür.
 - **Genişletme:** `zb_expand.c` tırnak kaldırma, değişken/özel parametre genişletmeleri, tırnaksız sözcük bölme, `$(( ))` öncelikli aritmetik değerlendirici ve `$( )` iç içe komut ikamesini yürütür.
 - **Yürütme:** `zb_exec.c` listeleri, kısa devreli `&&`/`||`, olumsuzlamayı, ardışık yakalamalı boru hattını, yönlendirmeleri, bileşik komutları, fonksiyon çağrılarını ve akış denetimini işler. Boru aşamaları ve `( )`/`$( )` çağıran kabuğun değişken, fonksiyon, konum parametresi ve akış durumunu klonlayarak alt kabuk benzeri yalıtım sağlar.
-- **Durum:** değişkenler, fonksiyonlar (gövde kaynağı çağrıda yeniden ayrıştırılır), fonksiyon başına yerel değişken kareleri, konum parametreleri ve RAM dosyaları `struct zbash` içinde tutulur. RAM dosyaları gerçek dosya sistemi gelene kadar `>`/`>>`/`<` hedefidir.
-- **Yerleşikler ve geri çağrı:** `zb_builtins.c` dil yerleşiklerini, `zb_utilcmds.c` minimal boru araçlarını sağlar; tanınmayan komutlar `zbash_command_cb` geri çağrısına düşer (çekirdek kabuğunda `help`, `info`, `mem`, `reboot` vb.).
+- **Durum:** değişkenler, fonksiyonlar (gövde kaynağı çağrıda yeniden ayrıştırılır), fonksiyon başına yerel değişken kareleri, konum parametreleri, cwd ve RAM dosyaları `struct zbash` içinde tutulur (RAM dizini yoktur). Yollar cwd'ye göre sözcüksel normalize edilir; `>`/`>>`/`<` hedefleri VFS ağacını gölgelemeyen kanonik RAM dosyalarıdır. `cd`/`pwd`/`ls` VFS dizinlerini ve RAM dosyalarını birleştirir; RAM dosyaları yalnız VFS'de var olan dizinlerin altında listelenebilir.
+- **Yerleşikler ve geri çağrı:** `zb_builtins.c` dil yerleşiklerini, `zb_utilcmds.c` `cat`/`ls`/`wc`/`tr`/`grep`/`head` yardımcılarını ve sekme tamamlama için yol eşleşmesini sağlar; tanınmayan komutlar `zbash_command_cb` geri çağrısına düşer (çekirdek kabuğunda `help`, `info`, `mem`, `reboot` vb.).
 
 Dil kapsamı ve bilinçli sınırlar için [`BASH.md`](BASH.md) dosyasına bakın. `zbash` hâlâ çekirdek içinde (PID 0 kabuğu) çalışır; kullanıcı alanına taşındığında konsol yakalama, RAM dosya ve geri çağrı katmanları dosya tanımlayıcıları, borular ve `exec` ile değiştirilecek; ayrıştırıcı/genişletme/yürütücü çekirdeği korunacaktır.
 

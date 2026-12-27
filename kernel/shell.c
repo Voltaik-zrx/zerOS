@@ -187,7 +187,10 @@ static void cmd_help(void)
     kprintf("  redirection     > >> < ; RAM files are temporary shell storage\n");
     kprintf("  builtins        echo printf test [ set unset export read shift\n");
     kprintf("                  exit return break continue local eval source .\n");
-    kprintf("  pipe helpers    cat wc tr grep head\n");
+    kprintf("                  cd pwd\n");
+    kprintf("  utilities       cat ls wc tr grep head\n");
+    kprintf("  line editing    arrows, Home/End, Delete, Ctrl+A/E/U/K/W/L,\n");
+    kprintf("                  history Ctrl+P/N or Up/Down, Tab completion\n");
     kprintf("  example         for i in a b c; do echo $i; done | tr a-z A-Z\n");
 }
 
@@ -771,47 +774,751 @@ static int shell_command_cb(void *user, int argc, char **argv)
 static struct zbash *g_shell;
 static char g_script[SCRIPT_MAX];
 static size_t g_script_len;
+static size_t g_cursor;
+static int g_prompt_cont;
+static int g_esc_state;
+static char g_esc_params[16];
+static size_t g_esc_param_len;
+
+#define HIST_MAX 16
+#define HIST_LINE 192
+static char g_history[HIST_MAX][HIST_LINE];
+static int g_hist_count;
+static int g_hist_pos;
+static char g_hist_draft[SCRIPT_MAX];
+static size_t g_hist_draft_len;
+
+static size_t line_start_pos(void)
+{
+    size_t i = g_script_len;
+    while (i > 0) {
+        if (g_script[i - 1] == '\n') {
+            return i;
+        }
+        i--;
+    }
+    return 0;
+}
+
+/* Redraw the editable current line, given the pre-edit length and cursor. */
+static void redraw_line(size_t line_start, size_t old_len, size_t old_cursor)
+{
+    size_t old_cur_off = old_cursor - line_start;
+    for (size_t i = 0; i < old_cur_off; i++) {
+        console_putc('\b');
+    }
+    size_t new_len = g_script_len - line_start;
+    size_t old_line_len = old_len - line_start;
+    for (size_t i = 0; i < new_len; i++) {
+        console_putc(g_script[line_start + i]);
+    }
+    for (size_t i = new_len; i < old_line_len; i++) {
+        console_putc(' ');
+    }
+    size_t end_col = new_len > old_line_len ? new_len : old_line_len;
+    size_t back = end_col - (g_cursor - line_start);
+    for (size_t i = 0; i < back; i++) {
+        console_putc('\b');
+    }
+}
+
+static void insert_char(char c)
+{
+    if (g_script_len >= SCRIPT_MAX - 1) {
+        return;
+    }
+    if (g_cursor == g_script_len) {
+        /* Fast path: appending echoes exactly like a plain terminal. */
+        g_script[g_script_len++] = c;
+        g_script[g_script_len] = '\0';
+        g_cursor++;
+        console_putc(c);
+        return;
+    }
+    size_t ls = line_start_pos();
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + g_cursor + 1, g_script + g_cursor,
+            g_script_len - g_cursor + 1);
+    g_script[g_cursor] = c;
+    g_script_len++;
+    g_cursor++;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void delete_before_cursor(void)
+{
+    size_t ls = line_start_pos();
+    if (g_cursor <= ls) {
+        return;
+    }
+    if (g_cursor == g_script_len) {
+        g_script_len--;
+        g_script[g_script_len] = '\0';
+        g_cursor--;
+        console_puts("\b \b");
+        return;
+    }
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + g_cursor - 1, g_script + g_cursor,
+            g_script_len - g_cursor + 1);
+    g_script_len--;
+    g_cursor--;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void delete_at_cursor(void)
+{
+    if (g_cursor >= g_script_len) {
+        return;
+    }
+    size_t ls = line_start_pos();
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + g_cursor, g_script + g_cursor + 1,
+            g_script_len - g_cursor);
+    g_script_len--;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void cursor_left(void)
+{
+    if (g_cursor > line_start_pos()) {
+        g_cursor--;
+        console_putc('\b');
+    }
+}
+
+static void cursor_right(void)
+{
+    if (g_cursor < g_script_len) {
+        console_putc(g_script[g_cursor]);
+        g_cursor++;
+    }
+}
+
+static void cursor_home(void)
+{
+    size_t ls = line_start_pos();
+    while (g_cursor > ls) {
+        g_cursor--;
+        console_putc('\b');
+    }
+}
+
+static void cursor_end(void)
+{
+    while (g_cursor < g_script_len) {
+        console_putc(g_script[g_cursor]);
+        g_cursor++;
+    }
+}
+
+static int cursor_is_space(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+static void cursor_word_left(void)
+{
+    size_t ls = line_start_pos();
+    size_t p = g_cursor;
+    while (p > ls && cursor_is_space(g_script[p - 1])) {
+        p--;
+    }
+    while (p > ls && !cursor_is_space(g_script[p - 1])) {
+        p--;
+    }
+    while (g_cursor > p) {
+        g_cursor--;
+        console_putc('\b');
+    }
+}
+
+static void cursor_word_right(void)
+{
+    size_t p = g_cursor;
+    while (p < g_script_len && cursor_is_space(g_script[p])) {
+        p++;
+    }
+    while (p < g_script_len && !cursor_is_space(g_script[p])) {
+        p++;
+    }
+    while (g_cursor < p) {
+        console_putc(g_script[g_cursor]);
+        g_cursor++;
+    }
+}
+
+static void replace_current_line(const char *text, size_t n)
+{
+    if (n > SCRIPT_MAX - 1) {
+        n = SCRIPT_MAX - 1;
+    }
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memcpy(g_script, text, n);
+    g_script[n] = '\0';
+    g_script_len = n;
+    g_cursor = n;
+    redraw_line(0, old_len, old_cursor);
+}
+
+static void history_load(int idx)
+{
+    replace_current_line(g_history[idx], strlen(g_history[idx]));
+}
+
+static void history_up(void)
+{
+    if (g_hist_count <= 0 || line_start_pos() != 0) {
+        return;
+    }
+    if (g_hist_pos == g_hist_count) {
+        if (g_script_len > sizeof(g_hist_draft) - 1) {
+            return;
+        }
+        memcpy(g_hist_draft, g_script, g_script_len);
+        g_hist_draft_len = g_script_len;
+        g_hist_pos = g_hist_count - 1;
+        history_load(g_hist_pos);
+        return;
+    }
+    if (g_hist_pos > 0) {
+        g_hist_pos--;
+        history_load(g_hist_pos);
+    }
+}
+
+static void history_down(void)
+{
+    if (g_hist_pos >= g_hist_count || line_start_pos() != 0) {
+        return;
+    }
+    g_hist_pos++;
+    if (g_hist_pos == g_hist_count) {
+        replace_current_line(g_hist_draft, g_hist_draft_len);
+    } else {
+        history_load(g_hist_pos);
+    }
+}
+
+static void history_push_command(const char *cmd, size_t len)
+{
+    if (len == 0 || len >= HIST_LINE) {
+        return;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (cmd[i] == '\n') {
+            return; /* only single-line commands are kept in history */
+        }
+    }
+    if (g_hist_count > 0) {
+        const char *last = g_history[g_hist_count - 1];
+        if (strlen(last) == len && strncmp(last, cmd, len) == 0) {
+            return;
+        }
+    }
+    int slot;
+    if (g_hist_count < HIST_MAX) {
+        slot = g_hist_count++;
+    } else {
+        memmove(g_history[0], g_history[1],
+                (size_t)(HIST_MAX - 1) * HIST_LINE);
+        slot = HIST_MAX - 1;
+    }
+    memcpy(g_history[slot], cmd, len);
+    g_history[slot][len] = '\0';
+}
+
+static void ctrl_u_kill(void)
+{
+    size_t ls = line_start_pos();
+    if (g_cursor <= ls) {
+        return;
+    }
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + ls, g_script + g_cursor, g_script_len - g_cursor + 1);
+    g_script_len -= g_cursor - ls;
+    g_cursor = ls;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void ctrl_k_kill(void)
+{
+    if (g_cursor >= g_script_len) {
+        return;
+    }
+    size_t ls = line_start_pos();
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    g_script_len = g_cursor;
+    g_script[g_cursor] = '\0';
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void ctrl_w_kill(void)
+{
+    size_t ls = line_start_pos();
+    size_t p = g_cursor;
+    while (p > ls && g_script[p - 1] == ' ') {
+        p--;
+    }
+    while (p > ls && g_script[p - 1] != ' ') {
+        p--;
+    }
+    if (p >= g_cursor) {
+        return;
+    }
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + p, g_script + g_cursor, g_script_len - g_cursor + 1);
+    g_script_len -= g_cursor - p;
+    g_cursor = p;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void clear_screen_redraw(void)
+{
+    console_clear();
+    if (g_prompt_cont) {
+        print_continuation();
+    } else {
+        print_prompt();
+    }
+    size_t ls = line_start_pos();
+    for (size_t i = ls; i < g_script_len; i++) {
+        console_putc(g_script[i]);
+    }
+    size_t back = g_script_len - g_cursor;
+    for (size_t i = 0; i < back; i++) {
+        console_putc('\b');
+    }
+}
+
+static void reset_prompt_state(void)
+{
+    g_script_len = 0;
+    g_script[0] = '\0';
+    g_cursor = 0;
+    g_prompt_cont = 0;
+    g_hist_pos = g_hist_count;
+    g_esc_state = 0;
+    g_esc_param_len = 0;
+    g_esc_params[0] = '\0';
+    print_prompt();
+}
+
+static void submit_line(void)
+{
+    /* Show any characters hidden to the right of the cursor, then newline. */
+    for (size_t i = g_cursor; i < g_script_len; i++) {
+        console_putc(g_script[i]);
+    }
+    console_putc('\n');
+    g_esc_state = 0;
+
+    if (g_script_len >= SCRIPT_MAX - 1) {
+        console_puts("zbash: line too long\n");
+        reset_prompt_state();
+        return;
+    }
+    g_script[g_script_len++] = '\n';
+    g_script[g_script_len] = '\0';
+    g_cursor = g_script_len;
+
+    int incomplete = 0;
+    int rc = zbash_eval(g_shell, g_script, &incomplete);
+    if (rc == ZBASH_INCOMPLETE) {
+        g_prompt_cont = 1;
+        g_hist_pos = g_hist_count;
+        print_continuation();
+        g_cursor = g_script_len;
+        return;
+    }
+    history_push_command(g_script, g_script_len - 1);
+    g_script_len = 0;
+    g_script[0] = '\0';
+    g_cursor = 0;
+    g_prompt_cont = 0;
+    g_hist_pos = g_hist_count;
+    print_prompt();
+}
+
+/* ------------------------------------------------------------------ */
+/* tab completion                                                     */
+/* ------------------------------------------------------------------ */
+
+static const char *const g_completion_commands[] = {
+    ":", "true", "false", "echo", "printf", "test", "[", "set", "unset",
+    "export", "read", "shift", "exit", "return", "break", "continue",
+    "local", "eval", "source", ".", "cd", "pwd", "cat", "ls", "wc", "tr",
+    "grep", "head", "help", "info", "mem", "memtest", "vmmtest", "disk",
+    "disktest", "init", "sh", "run", "ps", "uptime", "clear", "version",
+    "reboot", "halt", NULL
+};
+
+static int at_command_position(size_t ws)
+{
+    size_t i = ws;
+    while (i > 0 && (g_script[i - 1] == ' ' || g_script[i - 1] == '\t')) {
+        i--;
+    }
+    if (i == 0) {
+        return 1;
+    }
+    char c = g_script[i - 1];
+    return c == '|' || c == '&' || c == ';' || c == '(' || c == '\n';
+}
+
+static void redraw_prompt_line(void)
+{
+    if (g_prompt_cont) {
+        print_continuation();
+    } else {
+        print_prompt();
+    }
+    size_t ls = line_start_pos();
+    for (size_t i = ls; i < g_script_len; i++) {
+        console_putc(g_script[i]);
+    }
+    for (size_t i = g_cursor; i < g_script_len; i++) {
+        console_putc('\b');
+    }
+}
+
+static void replace_word_at_cursor(size_t ws, const char *repl, int add_space)
+{
+    size_t rlen = strlen(repl);
+    size_t ins = rlen + (add_space ? 1 : 0);
+    size_t suffix = g_script_len - g_cursor;
+    size_t new_len = ws + ins + suffix;
+    if (new_len >= SCRIPT_MAX) {
+        return;
+    }
+    size_t ls = line_start_pos();
+    size_t old_len = g_script_len;
+    size_t old_cursor = g_cursor;
+    memmove(g_script + ws + ins, g_script + g_cursor, suffix);
+    memcpy(g_script + ws, repl, rlen);
+    if (add_space) {
+        g_script[ws + rlen] = ' ';
+    }
+    g_script_len = new_len;
+    g_script[new_len] = '\0';
+    g_cursor = ws + ins;
+    redraw_line(ls, old_len, old_cursor);
+}
+
+static void tab_complete(void)
+{
+    size_t ws = g_cursor;
+    while (ws > 0) {
+        char c = g_script[ws - 1];
+        if (c == ' ' || c == '\t' || c == '|' || c == '&' || c == ';' ||
+            c == '<' || c == '>' || c == '(' || c == ')' || c == '\n') {
+            break;
+        }
+        ws--;
+    }
+    size_t wlen = g_cursor - ws;
+    if (wlen >= ZEROS_PATH_MAX - 1) {
+        return;
+    }
+    char word[ZEROS_PATH_MAX];
+    memcpy(word, g_script + ws, wlen);
+    word[wlen] = '\0';
+
+    int cmd_pos = at_command_position(ws);
+    if (cmd_pos && strchr(word, '/') == NULL) {
+        const char *first = NULL;
+        int count = 0;
+        size_t lcp = 0;
+        for (int k = 0; g_completion_commands[k] != NULL; k++) {
+            const char *cmd = g_completion_commands[k];
+            if (strncmp(cmd, word, wlen) != 0) {
+                continue;
+            }
+            size_t cl = strlen(cmd);
+            if (count == 0) {
+                first = cmd;
+                lcp = cl;
+            } else {
+                size_t j = 0;
+                while (j < lcp && cmd[j] == first[j]) {
+                    j++;
+                }
+                lcp = j;
+            }
+            count++;
+        }
+        if (count == 1) {
+            replace_word_at_cursor(ws, first, 1);
+            return;
+        }
+        if (count > 1) {
+            if (lcp > wlen) {
+                char prefix[ZEROS_PATH_MAX];
+                memcpy(prefix, first, lcp);
+                prefix[lcp] = '\0';
+                replace_word_at_cursor(ws, prefix, 0);
+            } else {
+                for (int k = 0; g_completion_commands[k] != NULL; k++) {
+                    const char *cmd = g_completion_commands[k];
+                    if (strncmp(cmd, word, wlen) == 0) {
+                        console_puts(cmd);
+                        console_putc('\n');
+                    }
+                }
+                redraw_prompt_line();
+            }
+            return;
+        }
+    }
+
+    char out[ZEROS_PATH_MAX];
+    int isdir = 0;
+    int rc = zbash_complete_path(g_shell, word, out, sizeof(out), &isdir);
+    if (rc == 1) {
+        replace_word_at_cursor(ws, out, !isdir);
+    } else if (rc == 3) {
+        replace_word_at_cursor(ws, out, 0);
+    } else if (rc == 2) {
+        redraw_prompt_line();
+    }
+}
+
+static int esc_has_ctrl(void)
+{
+    /*
+     * CSI parameter strings are `n;m...` where an xterm modifier is
+     * 1 + bitmask: Ctrl adds 4, so 5 (Shift+Ctrl=6, Alt+Ctrl=7 also count).
+     */
+    const char *p = g_esc_params;
+    int field = 0;
+    while (*p != '\0') {
+        int num = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            num = num * 10 + (*p - '0');
+            p++;
+            digits++;
+        }
+        if (field > 0 && digits > 0 && (num & 4) != 0) {
+            return 1;
+        }
+        field++;
+        if (*p == ';') {
+            p++;
+        } else {
+            break;
+        }
+    }
+    return 0;
+}
+
+static int esc_first_param(void)
+{
+    int num = 0;
+    const char *p = g_esc_params;
+    while (*p >= '0' && *p <= '9') {
+        num = num * 10 + (*p - '0');
+        p++;
+    }
+    return num;
+}
+
+static void handle_csi_final(char final, int ctrl)
+{
+    switch (final) {
+    case 'A': history_up(); break;
+    case 'B': history_down(); break;
+    case 'C':
+        if (ctrl) {
+            cursor_word_right();
+        } else {
+            cursor_right();
+        }
+        break;
+    case 'D':
+        if (ctrl) {
+            cursor_word_left();
+        } else {
+            cursor_left();
+        }
+        break;
+    case 'H': cursor_home(); break;
+    case 'F': cursor_end(); break;
+    case '~': {
+        int n = esc_first_param();
+        if (n == 3) {
+            delete_at_cursor();
+        } else if (n == 1 || n == 7) {
+            cursor_home();
+        } else if (n == 4 || n == 8) {
+            cursor_end();
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static void handle_escape(char c)
+{
+    if (g_esc_state == 1) {
+        if (c == '[' || c == 'O') {
+            g_esc_state = 2;
+            g_esc_param_len = 0;
+            g_esc_params[0] = '\0';
+        } else {
+            g_esc_state = 0;
+        }
+        return;
+    }
+    if (g_esc_state == 2) {
+        if ((c >= '0' && c <= '9') || c == ';') {
+            if (g_esc_param_len + 1 < sizeof(g_esc_params)) {
+                g_esc_params[g_esc_param_len++] = c;
+                g_esc_params[g_esc_param_len] = '\0';
+            }
+            return;
+        }
+        g_esc_state = 0;
+        int ctrl = esc_has_ctrl();
+        handle_csi_final(c, ctrl);
+        g_esc_param_len = 0;
+        g_esc_params[0] = '\0';
+    }
+}
 
 static void shell_char(char c)
 {
-    if (c == 0x03) {
-        console_puts("^C\n");
-        g_script_len = 0;
-        print_prompt();
+    if (g_esc_state != 0) {
+        handle_escape(c);
         return;
     }
-
+    if (c == 0x1B) {
+        g_esc_state = 1;
+        return;
+    }
+    if (c == 0x03) { /* Ctrl+C */
+        console_puts("^C\n");
+        reset_prompt_state();
+        return;
+    }
     if (c == '\r' || c == '\n') {
-        console_putc('\n');
-        if (g_script_len >= SCRIPT_MAX - 1) {
-            console_puts("zbash: line too long\n");
-            g_script_len = 0;
-                print_prompt();
-            return;
+        submit_line();
+        return;
+    }
+    if (c == '\b' || c == 0x7F) {
+        delete_before_cursor();
+        return;
+    }
+    switch ((unsigned char)c) {
+    case 0x0C: /* Ctrl+L */
+        clear_screen_redraw();
+        return;
+    case 0x01: /* Ctrl+A */
+        cursor_home();
+        return;
+    case 0x05: /* Ctrl+E */
+        cursor_end();
+        return;
+    case 0x02: /* Ctrl+B */
+        cursor_left();
+        return;
+    case 0x06: /* Ctrl+F */
+        cursor_right();
+        return;
+    case 0x15: /* Ctrl+U */
+        ctrl_u_kill();
+        return;
+    case 0x0B: /* Ctrl+K */
+        ctrl_k_kill();
+        return;
+    case 0x17: /* Ctrl+W */
+        ctrl_w_kill();
+        return;
+    case 0x10: /* Ctrl+P */
+        history_up();
+        return;
+    case 0x0E: /* Ctrl+N */
+        history_down();
+        return;
+    case 0x09: /* Tab */
+        tab_complete();
+        return;
+    case 0x04: /* Ctrl+D: delete under cursor; ignore on an empty line */
+        if (g_cursor < g_script_len) {
+            delete_at_cursor();
         }
-        g_script[g_script_len++] = '\n';
-        g_script[g_script_len] = '\0';
+        return;
+    default:
+        break;
+    }
+    if (c >= 0x20 && c <= 0x7E) {
+        insert_char(c);
+    }
+}
 
-        int incomplete = 0;
-        int rc = zbash_eval(g_shell, g_script, &incomplete);
-        if (rc == ZBASH_INCOMPLETE) {
-            print_continuation();
-            return;
+static int shell_read_line(void *user, char *buf, size_t cap)
+{
+    (void)user;
+    if (buf == NULL || cap == 0) {
+        return -1;
+    }
+    size_t len = 0;
+    int esc = 0;
+    for (;;) {
+        int c = keyboard_getchar();
+        if (c < 0) {
+            c = serial_getchar();
         }
-        g_script_len = 0;
-        g_script[0] = '\0';
-        print_prompt();
-    } else if (c == '\b' || c == 0x7F) {
-        if (g_script_len > 0 && g_script[g_script_len - 1] != '\n') {
-            g_script_len--;
-            g_script[g_script_len] = '\0';
-            console_puts("\b \b");
+        if (c < 0) {
+            __asm__ volatile("hlt" : : : "memory");
+            continue;
         }
-    } else if (c >= 0x20 && c <= 0x7E) {
-        if (g_script_len < SCRIPT_MAX - 1) {
-            g_script[g_script_len++] = c;
-            g_script[g_script_len] = '\0';
-            console_putc(c);
+        if (esc != 0) {
+            if (esc == 1) {
+                esc = (c == '[' || c == 'O') ? 2 : 0;
+            } else if (esc == 2) {
+                esc = (c == '3') ? 3 : 0;
+            } else {
+                esc = 0;
+            }
+            continue;
+        }
+        if (c == 0x1B) {
+            esc = 1;
+            continue;
+        }
+        if (c == 0x03) {
+            console_puts("^C\n");
+            return -1;
+        }
+        if (c == '\r' || c == '\n') {
+            console_putc('\n');
+            buf[len] = '\0';
+            return (int)len;
+        }
+        if (c == '\b' || c == 0x7F) {
+            if (len > 0) {
+                len--;
+                console_puts("\b \b");
+            }
+            continue;
+        }
+        if (c == 0x04 && len == 0) {
+            return -1;
+        }
+        if (c >= 0x20 && c <= 0x7E) {
+            if (len + 1 < cap) {
+                buf[len++] = (char)c;
+                console_putc((char)c);
+            }
         }
     }
 }
@@ -827,8 +1534,14 @@ void shell_run(void)
         }
     }
     zbash_set_command_cb(g_shell, shell_command_cb, NULL);
+    zbash_set_input_cb(g_shell, shell_read_line, NULL);
     g_script_len = 0;
     g_script[0] = '\0';
+    g_cursor = 0;
+    g_prompt_cont = 0;
+    g_esc_state = 0;
+    g_hist_count = 0;
+    g_hist_pos = 0;
     print_prompt();
 
     for (;;) {

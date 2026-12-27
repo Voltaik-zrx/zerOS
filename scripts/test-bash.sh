@@ -90,8 +90,92 @@ fi
     sleep 0.15
     printf '%s\n' 'echo alive-after-error'
     sleep 0.20
+    # Current directory, relative paths, ls, and RAM/VFS overlay rules.
+    printf '%s\n' 'echo dir0=$(pwd)'
+    sleep 0.15
+    printf '%s\n' 'cd /etc; echo dir1=$(pwd); cat version; ls /etc; cat ../readme.txt'
+    sleep 0.20
+    printf '%s\n' 'cd ..; echo dir2=$(pwd); cd /nope'
+    sleep 0.15
+    printf '%s\n' 'cd /etc/motd'
+    sleep 0.15
+    printf '%s\n' 'cd etc; echo dir3=$(pwd); [ -f motd ] && [ -d . ] && [ ! -d motd ] && echo rel-test-ok'
+    sleep 0.20
+    printf '%s\n' 'cd /; echo ram-rel-ok > lab.txt; cat lab.txt; ls lab.txt'
+    sleep 0.20
+    printf '%s\n' 'echo deny > /etc; echo write-dir-rc=$?'
+    sleep 0.20
+    printf '%s\n' 'ls /nope'
+    sleep 0.15
+    # Interactive line editing, history and read from the console.
+    printf 'echo abc'; sleep 0.12
+    printf '\033[D\033[D'; sleep 0.08
+    printf 'X\n'; sleep 0.20
+    printf 'cho o'; sleep 0.12
+    printf '\033[H'; sleep 0.08
+    printf 'e'; sleep 0.08
+    printf '\033[F'; sleep 0.08
+    printf 'k\n'; sleep 0.20
+    printf 'echo abcd'; sleep 0.12
+    printf '\033[D\033[D\033[3~'; sleep 0.08
+    printf '\n'; sleep 0.20
+    printf 'echo keep drop'; sleep 0.12
+    printf '\027'; sleep 0.08
+    printf 'kept\n'; sleep 0.20
+    printf 'garbage'; sleep 0.12
+    printf '\025'; sleep 0.08
+    printf 'echo clean-line\n'; sleep 0.20
+    printf 'echo keepCUT'; sleep 0.12
+    printf '\033[D\033[D\033[D\013'; sleep 0.08
+    printf '\n'; sleep 0.20
+    printf 'echo bks-oX'; sleep 0.12
+    printf '\177'; sleep 0.08
+    printf 'k\n'; sleep 0.20
+    printf 'echo clr-ok'; sleep 0.12
+    printf '\014'; sleep 0.08
+    printf '\n'; sleep 0.20
+    printf 'echo dXone'; sleep 0.12
+    printf '\033[D\033[D\033[D\033[D\004'; sleep 0.08
+    printf '\n'; sleep 0.20
+    printf 'echo one two'; sleep 0.12
+    printf '\033[1;5D'; sleep 0.08
+    printf 'mid '; sleep 0.08
+    printf '\n'; sleep 0.20
+    printf 'echo aa bb'; sleep 0.12
+    printf '\001\033[1;5C'; sleep 0.08
+    printf ' X'; sleep 0.08
+    printf '\n'; sleep 0.20
+    # History: up twice replays the older command; down restores the draft.
+    printf '%s\n' 'echo hist-one'
+    sleep 0.15
+    printf '%s\n' 'echo hist-two'
+    sleep 0.15
+    printf '\033[A\033[A\n'; sleep 0.20
+    printf 'echo draft-ok'; sleep 0.12
+    printf '\033[A\033[B'; sleep 0.08
+    printf '\n'; sleep 0.20
+    # Tab completion: command, RAM path, VFS directory, and relative path.
+    printf 'ec\t'; sleep 0.15
+    printf 'tab-cmd-ok\n'; sleep 0.20
+    printf 'echo tabfile-ok > tabfile.txt\n'; sleep 0.15
+    printf 'cat tabf\t'; sleep 0.15
+    printf '\n'; sleep 0.20
+    printf 'echo tabpath-ok > tc.txt\n'; sleep 0.15
+    printf 'cat tc.t\t'; sleep 0.15
+    printf '\n'; sleep 0.20
+    printf 'cd /et\t'; sleep 0.15
+    printf '\n'; sleep 0.15
+    printf 'echo tabdir=$(pwd)\n'; sleep 0.15
+    printf 'cd /\n'; sleep 0.15
+    # Interactive read with prompt and field splitting from the keyboard.
+    printf 'read -p "Name: " who\n'; sleep 0.15
+    printf 'Zerox\n'; sleep 0.15
+    printf 'echo got=$who\n'; sleep 0.15
+    printf 'read a b\n'; sleep 0.15
+    printf 'one two three\n'; sleep 0.15
+    printf 'echo a=$a b=$b\n'; sleep 0.15
     printf 'reboot\n'
-) | timeout 25 qemu-system-x86_64 -cdrom "$ISO" -m 64M -serial stdio \
+) | timeout 45 qemu-system-x86_64 -cdrom "$ISO" -m 64M -serial stdio \
       -monitor none -display none -no-reboot >"$OUT" 2>&1 || true
 
 tr -d '\r' < "$OUT" > "$NORM"
@@ -159,6 +243,60 @@ check_line "joined-part"
 check "> echo multi-"
 check "zbash: unexpected reserved word"
 check_line "alive-after-error"
+check_line "dir0=/"
+check_line "dir1=/etc"
+check_line "ZerOS userland initramfs ready"
+check_line "hello.sh"
+check_line "motd"
+check_line "version"
+check_line "ZerOS read-only Zerofs initramfs."
+check_line "dir2=/"
+check_line "bash: cd: /nope: No such file or directory"
+check_line "bash: cd: /etc/motd: Not a directory"
+check_line "dir3=/etc"
+check_line "rel-test-ok"
+check_line "ram-rel-ok"
+check_line "lab.txt"
+check_line "zbash: /etc: cannot write (is a directory or out of memory)"
+check_line "write-dir-rc=1"
+check_line "ls: cannot access '/nope': No such file or directory"
+# Interactive editing results.
+check_line "aXbc"
+check_line "ok"
+check_line "abd"
+check_line "keep kept"
+check_line "clean-line"
+check_line "keep"
+check_line "bks-ok"
+check_line "clr-ok"
+check_line "done"
+check_line "one mid two"
+check_line "X aa bb"
+# History, completion, and interactive read.
+hist_count=$(grep -cxF "hist-one" "$NORM" || true)
+if [ "$hist_count" -ge 2 ]; then
+    echo "ok   : history replayed hist-one"
+else
+    echo "FAIL : history did not replay hist-one (count=$hist_count)"
+    exit 1
+fi
+check_line "draft-ok"
+check_line "tab-cmd-ok"
+check_line "tabfile-ok"
+check_line "tabpath-ok"
+check_line "tabdir=/etc"
+check_line "got=Zerox"
+check_line "a=one b=two three"
+if grep -qF $'\x1b[2J' "$OUT"; then
+    echo "ok   : Ctrl+L emitted ANSI clear screen"
+else
+    echo "FAIL : no ANSI clear screen sequence in output"
+    exit 1
+fi
+if grep -qF $'\x1b[1;5D' "$NORM"; then
+    echo "FAIL : raw Ctrl+Left sequence leaked into parsed output"
+    exit 1
+fi
 check "rebooting..."
 
 echo "BASH CHECKS PASSED"

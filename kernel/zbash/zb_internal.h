@@ -3,6 +3,7 @@
 
 #include <zerox/types.h>
 #include <zerox/zbash.h>
+#include <zeros/syscall.h>
 
 /* ------------------------------------------------------------------ */
 /* arena: parse-time memory, released in one go                       */
@@ -143,9 +144,12 @@ struct zbash {
     int function_depth;
     int source_depth;
     const char *argv0;
+    char cwd[ZEROS_PATH_MAX];
     int last_subst_status;
     zbash_command_cb cmd_cb;
     void *cmd_ud;
+    zbash_input_fn input_fn;
+    void *input_ud;
 };
 
 /* variables */
@@ -172,6 +176,7 @@ void zb_file_clear(struct zb_ramfile *f);
 int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
                   int *is_dir);
 int zb_input_exists(struct zbash *sh, const char *name, int *is_dir);
+int zb_path_resolve(struct zbash *sh, const char *name, char *out, size_t cap);
 
 /* local variable frames */
 void zb_frame_push(struct zbash *sh);

@@ -51,6 +51,10 @@ struct zbash *zbash_create(void)
         return NULL;
     }
     sh->argv0 = "zerox";
+    sh->cwd[0] = '/';
+    sh->cwd[1] = '\0';
+    (void)zb_var_set(sh, "PWD", "/");
+    (void)zb_var_set(sh, "HOME", "/");
     return sh;
 }
 
@@ -79,6 +83,14 @@ void zbash_set_command_cb(struct zbash *sh, zbash_command_cb cb, void *user)
     if (sh != NULL) {
         sh->cmd_cb = cb;
         sh->cmd_ud = user;
+    }
+}
+
+void zbash_set_input_cb(struct zbash *sh, zbash_input_fn fn, void *user)
+{
+    if (sh != NULL) {
+        sh->input_fn = fn;
+        sh->input_ud = user;
     }
 }
 
@@ -207,6 +219,7 @@ struct zb_subshell {
     struct zb_var *vars;
     struct zb_func *funcs;
     struct zb_pos pos;
+    char cwd[ZEROS_PATH_MAX];
     int flow;
     int flow_level;
     int flow_status;
@@ -231,6 +244,7 @@ static int subshell_begin(struct zbash *sh, struct zb_subshell *sv)
     sv->vars = sh->vars;
     sv->funcs = sh->funcs;
     sv->pos = sh->pos;
+    memcpy(sv->cwd, sh->cwd, sizeof(sv->cwd));
     sv->flow = sh->flow;
     sv->flow_level = sh->flow_level;
     sv->flow_status = sh->flow_status;
@@ -272,6 +286,7 @@ static int subshell_end(struct zbash *sh, struct zb_subshell *sv)
     sh->vars = sv->vars;
     sh->funcs = sv->funcs;
     sh->pos = sv->pos;
+    memcpy(sh->cwd, sv->cwd, sizeof(sh->cwd));
     sh->flow = sv->flow;
     sh->flow_level = sv->flow_level;
     sh->flow_status = sv->flow_status;
@@ -428,7 +443,9 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
             struct zb_ramfile *f = zb_file_open(sh, name,
                                                 r->type == ZB_REDIR_OUT);
             if (f == NULL) {
-                cmd_error(NULL, "out of memory");
+                console_puts("zbash: ");
+                console_puts(name);
+                console_puts(": cannot write (is a directory or out of memory)\n");
                 zb_buf_free(&fname);
                 status = 1;
                 goto cleanup;

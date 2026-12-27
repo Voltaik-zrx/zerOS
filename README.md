@@ -38,9 +38,10 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
 - **zbash**: çekirdeğe gömülü, süreç gerektirmeyen Bash uyumlu betik kabuğu
   - değişkenler, tırnaklar, genişletmeler, `$((...))`, `$(...)`, konum parametreleri
   - `if/elif/else/fi`, `for`, `while`, `until`, fonksiyonlar, `local`, `break/continue/return`
-  - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`)
-  - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read`, `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`
-  - boru yardımcıları: `cat`, `wc`, `tr`, `grep`, `head`
+  - `&&`, `||`, `!`, `{ ...; }`, `( ... )`, borular, RAM dosyası yönlendirmeleri (`> >> <`), cwd'ye göre göreli yollar
+  - yerleşikler: `echo`, `printf`, `test`/`[`, `set`, `unset`, `export`, `read` (etkileşimli `-p` dahil), `shift`, `eval`, `source`/`.`, `local`, `exit`, `return`, `break`, `continue`, `cd`, `pwd`
+  - yardımcılar: `cat`, `ls`, `wc`, `tr`, `grep`, `head`
+  - etkileşimli satır düzenleyici (ok/Home/End/Delete, Ctrl+A/E/B/F/U/K/W/D/L/C), 16 komutluk geçmiş (Yukarı/Aşağı, Ctrl+P/N), sekme ile komut ve RAM+VFS yol tamamlama; PS/2 klavye sürücüsü ok tuşları, Ctrl+ok ve Ctrl harflerini ANSI dizilerine çevirir
 - Çekirdek komutları (zbash geri çağrısıyla): `help`, `info`, `mem`, `memtest`, `vmmtest`, `disk`, `disktest`, `init`, `sh`, `run <ad>`, `ps`, `uptime`, `clear`, `version`, `reboot`, `halt`
 
 Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md).
@@ -110,6 +111,6 @@ kernel/include/zerox/       başlıklar
 - Çekirdek hâlâ 1 MiB'de kimlik eşlemeli çalışır; yüksek yarıya (higher-half) taşınmadı. Düşük 1 GiB eşlemesi kullanıcı adres alanlarına süpervizör olarak paylaştırılır, ring 3 erişemez.
 - Talep üzerine sayfalama ve copy-on-write yoktur: `fork` kullanıcı sayfalarını istekli (eager) kopyalar, `brk`/`mmap` sayfaları önceden eşler. Ring-3 sayfa hatası yalnız süreci sonlandırır; çekirdek sayfa hatası tanılama sonrası `kpanic` eder.
 - Sinyal, iş denetimi, `dup`/`dup2`/`pipe`/`fcntl`, tam POSIX fd semantiği (ör. `O_APPEND` yazma, `O_CREAT`/`O_TRUNC` yazma) ve kalıcı dosya sistemi yoktur. Kullanıcı alanında 16 fd vardır (0/1/2 konsol); `open`/`read`/`lseek`/`stat`/`getdents`/`chdir`/`getcwd` salt okunur VFS üzerinde çalışır, yazma denemeleri `-EROFS`/`-EBADF` döner. `execve` en fazla 16 argüman, 128 bayt/argüman kabul eder.
-- `/bin/sh` kullanıcı kabuğu basit tutuldu: tırnak, değişken, yönlendirme, boru, glob ve arka plan işi yoktur; yalnız boşlukla ayrılmış sözcükler, yerleşikler ve `/bin` harici komutları vardır. Gelişmiş betik dili hâlâ çekirdek içindeki zbash'tır; komutları PID 0 kabuğunda yürütülür ve RAM dosyalarını kullanır.
+- `/bin/sh` kullanıcı kabuğu basit tutuldu: tırnak, değişken, yönlendirme, boru, glob ve arka plan işi yoktur; yalnız boşlukla ayrılmış sözcükler, yerleşikler ve `/bin` harici komutları vardır. Gelişmiş betik dili hâlâ çekirdek içindeki zbash'tır; komutları PID 0 kabuğunda yürütülür, RAM dosyalarını ve cwd'yi kullanır. Gerçek yazılabilir dosya sistemi, `mkdir`/`rm`/`touch` ve kullanıcı alanına taşınmış zbash henüz yoktur.
 
 Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).

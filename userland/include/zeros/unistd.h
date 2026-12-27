@@ -37,6 +37,7 @@ unsigned long ticks(void);
 long brk(void *addr);
 void *mmap(void *addr, unsigned long len, int prot, int flags);
 int munmap(void *addr, unsigned long len);
+void __zeros_signal_restorer(void);
 
 void *memset(void *dst, int value, unsigned long n);
 void *memcpy(void *dst, const void *src, unsigned long n);

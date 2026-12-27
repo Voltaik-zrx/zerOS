@@ -152,6 +152,9 @@ static int64_t console_read_user(uint64_t buf, size_t len)
     size_t limit = len < sizeof(tmp) ? len : sizeof(tmp);
     size_t got = 0;
     for (;;) {
+        if (proc_signal_pending()) {
+            return -ZE_INTR;
+        }
         int c = keyboard_getchar();
         if (c < 0) {
             c = serial_getchar();
@@ -509,6 +512,7 @@ void syscall_dispatch(struct regs *r)
     uint64_t a5 = r->r8;
     uint64_t a6 = r->r9;
     int64_t ret;
+    int restored_context = 0;
 
     switch (nr) {
     case SYS_EXIT:
@@ -676,11 +680,18 @@ void syscall_dispatch(struct regs *r)
     case SYS_SETSID:
         ret = proc_setsid();
         break;
+    case SYS_SIGRETURN:
+        ret = proc_sigreturn(r);
+        restored_context = (ret == 0);
+        break;
     default:
         (void)a5;
         (void)a6;
         ret = -ZE_NOSYS;
         break;
     }
-    r->rax = (uint64_t)ret;
+    if (!restored_context) {
+        r->rax = (uint64_t)ret;
+    }
+    proc_deliver_signal(r);
 }

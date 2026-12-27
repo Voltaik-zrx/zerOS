@@ -61,6 +61,11 @@ struct task {
     uint32_t fd_flags[ZEROS_MAX_FDS];
     struct vfs_node *cwd;
     struct zeros_sigaction sigactions[ZNSIG];
+    uint64_t pending_signals;
+    uint64_t blocked_signals;
+    struct regs saved_signal_regs;
+    uint64_t saved_signal_mask;
+    int in_signal_handler;
     char name[16];
 };
 
@@ -656,6 +661,15 @@ int proc_exec(struct regs *r, const char *path,
     current->brk_start = brk;
     current->brk_cur = brk;
     current->mmap_next = ZEROS_USER_MMAP_BASE;
+    current->pending_signals = 0;
+    current->blocked_signals = 0;
+    current->in_signal_handler = 0;
+    for (int sig = 1; sig < ZNSIG; sig++) {
+        if (current->sigactions[sig].handler > ZSIG_IGN) {
+            memset(&current->sigactions[sig], 0,
+                   sizeof(current->sigactions[sig]));
+        }
+    }
 
     const char *base = path;
     for (const char *p = path; *p != '\0'; p++) {
@@ -684,6 +698,9 @@ int proc_exec(struct regs *r, const char *path,
 int proc_waitpid(int pid, int *status)
 {
     for (;;) {
+        if (proc_signal_pending()) {
+            return -ZE_INTR;
+        }
         struct task *child = NULL;
         int match_exists = 0;
         for (int i = 1; i < MAX_TASKS; i++) {
@@ -787,12 +804,21 @@ int proc_sigaction(int sig, const struct zeros_sigaction *action,
         sig == 9 || sig == 19) {
         return -ZE_INVAL;
     }
-    if (action != NULL && action->handler != ZSIG_DFL &&
-        action->handler != ZSIG_IGN) {
-        return -ZE_NOSYS;
+    if (action != NULL && (action->flags != 0 ||
+                           (action->mask & 3ULL) != 0)) {
+        return -ZE_INVAL;
     }
-    if (action != NULL && (action->mask != 0 || action->flags != 0 ||
-                           action->reserved != 0)) {
+    if (action != NULL && action->handler > ZSIG_IGN) {
+        uint64_t pa = 0, flags = 0;
+        if (action->restorer < ZEROS_USER_BASE ||
+            action->restorer >= ZEROS_USER_TOP ||
+            vmm_lookup_as(current->cr3, action->handler, &pa, &flags) != VMM_OK ||
+            !(flags & VMM_PAGE_USER) || (flags & VMM_PAGE_NX) ||
+            vmm_lookup_as(current->cr3, action->restorer, &pa, &flags) != VMM_OK ||
+            !(flags & VMM_PAGE_USER) || (flags & VMM_PAGE_NX)) {
+            return -ZE_FAULT;
+        }
+    } else if (action != NULL && action->restorer != 0) {
         return -ZE_INVAL;
     }
     if (old_action != NULL) {
@@ -800,6 +826,8 @@ int proc_sigaction(int sig, const struct zeros_sigaction *action,
     }
     if (action != NULL) {
         current->sigactions[sig] = *action;
+        current->sigactions[sig].mask &= ~((1ULL << ZSIGKILL) |
+                                           (1ULL << ZSIGSTOP));
     }
     return 0;
 }
@@ -820,27 +848,71 @@ int proc_kill(int pid, int sig)
     if (t->sigactions[sig].handler == ZSIG_IGN) {
         return 0;
     }
-    if (t == current) {
-        terminate_current(128 + sig);
+    t->pending_signals |= 1ULL << sig;
+    if (t->state == TASK_SLEEPING &&
+        (t->blocked_signals & (1ULL << sig)) == 0) {
+        t->wait_channel = NULL;
+        t->wake_tick = 0;
+        t->state = TASK_RUNNABLE;
     }
-    /* A non-current target is stopped at a scheduler boundary: make it a
-     * zombie and leave its stack/address space for waitpid to reclaim. */
-    for (int i = 0; i < ZEROS_MAX_FDS; i++) {
-        if (t->fds[i] != NULL) {
-            file_put(t->fds[i]);
-            t->fds[i] = NULL;
+    return 0;
+}
+
+int proc_signal_pending(void)
+{
+    if (current == NULL) {
+        return 0;
+    }
+    return (current->pending_signals & ~current->blocked_signals) != 0;
+}
+
+void proc_deliver_signal(struct regs *r)
+{
+    if (current == NULL || !current->is_user || r == NULL ||
+        current->in_signal_handler) {
+        return;
+    }
+    uint64_t ready = current->pending_signals & ~current->blocked_signals;
+    while (ready != 0) {
+        int sig = __builtin_ctzll(ready);
+        uint64_t bit = 1ULL << sig;
+        current->pending_signals &= ~bit;
+        struct zeros_sigaction *act = &current->sigactions[sig];
+        if (act->handler == ZSIG_IGN) {
+            ready = current->pending_signals & ~current->blocked_signals;
+            continue;
         }
-    }
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].state != TASK_UNUSED && tasks[i].pid != t->pid &&
-            tasks[i].ppid == t->pid) {
-            tasks[i].ppid = 0;
-            tasks[i].orphaned = 1;
+        if (act->handler == ZSIG_DFL) {
+            terminate_current(128 + sig);
         }
+
+        uint64_t rsp = (r->rsp & ~15ULL) - 8ULL;
+        uint64_t restorer = act->restorer;
+        if (rsp < ZEROS_USER_BASE || copy_to_user(rsp, &restorer,
+                                                  sizeof(restorer)) != 0) {
+            terminate_current(128 + sig);
+        }
+        current->saved_signal_regs = *r;
+        current->saved_signal_mask = current->blocked_signals;
+        current->in_signal_handler = 1;
+        current->blocked_signals |= act->mask | bit;
+        r->rip = act->handler;
+        r->rsp = rsp;
+        r->rdi = (uint64_t)sig;
+        r->rax = 0;
+        return;
     }
-    t->exit_code = 128 + sig;
-    t->state = TASK_ZOMBIE;
-    wake_parent(t);
+}
+
+int proc_sigreturn(struct regs *r)
+{
+    if (current == NULL || !current->is_user || r == NULL ||
+        !current->in_signal_handler) {
+        return -ZE_INVAL;
+    }
+    *r = current->saved_signal_regs;
+    current->blocked_signals = current->saved_signal_mask;
+    current->in_signal_handler = 0;
     return 0;
 }
 
@@ -868,6 +940,9 @@ uint32_t proc_sleep_ms_to_ticks(uint32_t ms)
 
 void proc_sleep(uint32_t ms)
 {
+    if (proc_signal_pending()) {
+        return;
+    }
     uint32_t wait_ticks = proc_sleep_ms_to_ticks(ms);
     if (wait_ticks == 0) {
         proc_yield();
@@ -1098,10 +1173,13 @@ int proc_fd_fcntl(int fd, int command, long argument)
     }
 }
 
-void proc_block_on(const void *channel)
+int proc_block_on(const void *channel)
 {
     if (current == NULL || channel == NULL) {
-        return;
+        return 0;
+    }
+    if (proc_signal_pending()) {
+        return -ZE_INTR;
     }
     __asm__ volatile("cli" ::: "memory");
     current->wake_tick = 0;
@@ -1110,6 +1188,7 @@ void proc_block_on(const void *channel)
     schedule();
     current->wait_channel = NULL;
     __asm__ volatile("sti" ::: "memory");
+    return proc_signal_pending() ? -ZE_INTR : 0;
 }
 
 void proc_wake_channel(const void *channel)
@@ -1174,6 +1253,9 @@ void sched_on_irq(struct regs *r)
         (r->cs & 3) == 3) {
         need_resched = 0;
         schedule();
+    }
+    if (current != NULL && current->is_user && (r->cs & 3) == 3) {
+        proc_deliver_signal(r);
     }
 }
 

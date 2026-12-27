@@ -105,7 +105,14 @@ int kill(int pid, int sig)
 int sigaction(int sig, const struct zeros_sigaction *action,
               struct zeros_sigaction *old_action)
 {
-    return (int)syscall6(SYS_SIGACTION, sig, (long)action,
+    struct zeros_sigaction installed;
+    const struct zeros_sigaction *action_arg = action;
+    if (action != 0 && action->handler > ZSIG_IGN) {
+        installed = *action;
+        installed.restorer = (unsigned long)__zeros_signal_restorer;
+        action_arg = &installed;
+    }
+    return (int)syscall6(SYS_SIGACTION, sig, (long)action_arg,
                          (long)old_action, 0, 0, 0);
 }
 

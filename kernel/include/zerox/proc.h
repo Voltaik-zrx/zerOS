@@ -25,6 +25,10 @@ int proc_getppid(void);
 int proc_kill(int pid, int sig);
 int proc_sigaction(int sig, const struct zeros_sigaction *action,
                    struct zeros_sigaction *old_action);
+int proc_sigreturn(struct regs *r);
+void proc_deliver_signal(struct regs *r);
+int proc_signal_pending(void);
+int proc_block_on(const void *channel);
 int proc_getpgid(int pid);
 int proc_setpgid(int pid, int pgid);
 int proc_setsid(void);
@@ -43,7 +47,6 @@ int proc_fd_close(int fd);
 int proc_fd_dup(int fd, int minimum);
 int proc_fd_dup2(int oldfd, int newfd);
 int proc_fd_fcntl(int fd, int command, long argument);
-void proc_block_on(const void *channel);
 void proc_wake_channel(const void *channel);
 int copy_from_user(void *dst, uint64_t uaddr, size_t n);
 int copy_to_user(uint64_t uaddr, const void *src, size_t n);

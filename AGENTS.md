@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Signal defaults/ignore, PID-directed `kill`, and process-group/session syscalls have a ring-3 tested first slice. Next implement caught user handlers with a safe return frame plus pending signal/wakeup behavior and group delivery. Keep terminal job control out until terminal ownership is defined. Do not move `zbash` out of the kernel in the same change. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, and interruption of waitpid/pipe/console waits have a ring-3 tested slice. Next add process-group signal delivery and foreground terminal ownership, then shell Ctrl+C/job-control integration. Keep unrelated `zbash` migration out. Commit each passing slice.

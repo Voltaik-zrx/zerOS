@@ -89,7 +89,9 @@ int64_t pipe_read_user(struct file *file, uint64_t user_buf, size_t len)
         if (pipe->writers == 0) {
             return 0;
         }
-        proc_block_on(&pipe->read_wait_key);
+        if (proc_block_on(&pipe->read_wait_key) != 0) {
+            return -ZE_INTR;
+        }
     }
 
     size_t n = len;
@@ -121,7 +123,9 @@ int64_t pipe_write_user(struct file *file, uint64_t user_buf, size_t len)
     struct pipe_state *pipe = file->pipe;
     if (len <= ZPIPE_BUF_SIZE) {
         while (ZPIPE_BUF_SIZE - pipe->count < len && pipe->readers != 0) {
-            proc_block_on(&pipe->write_wait_key);
+            if (proc_block_on(&pipe->write_wait_key) != 0) {
+                return -ZE_INTR;
+            }
         }
         if (pipe->readers == 0) {
             return -ZE_PIPE;
@@ -151,7 +155,9 @@ int64_t pipe_write_user(struct file *file, uint64_t user_buf, size_t len)
             return done != 0 ? (int64_t)done : -ZE_PIPE;
         }
         while (pipe->count == ZPIPE_BUF_SIZE && pipe->readers != 0) {
-            proc_block_on(&pipe->write_wait_key);
+            if (proc_block_on(&pipe->write_wait_key) != 0) {
+                return done != 0 ? (int64_t)done : -ZE_INTR;
+            }
         }
         if (pipe->readers == 0) {
             return done != 0 ? (int64_t)done : -ZE_PIPE;

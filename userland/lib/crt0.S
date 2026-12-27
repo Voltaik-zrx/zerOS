@@ -11,4 +11,13 @@ _start:
 1:
     jmp 1b
 .size _start, . - _start
+
+.global __zeros_signal_restorer
+.type __zeros_signal_restorer, @function
+__zeros_signal_restorer:
+    movq $32, %rax             /* SYS_SIGRETURN */
+    int $0x80
+    ud2
+.size __zeros_signal_restorer, . - __zeros_signal_restorer
+
 .section .note.GNU-stack, "", @progbits

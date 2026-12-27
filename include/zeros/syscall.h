@@ -33,12 +33,14 @@
 #define SYS_GETPGID  29
 #define SYS_SETPGID  30
 #define SYS_SETSID   31
+#define SYS_SIGRETURN 32
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
 #define ZE_PERM     1
 #define ZE_NOENT    2
 #define ZE_SRCH     3
+#define ZE_INTR     4
 #define ZE_IO       5
 #define ZE_2BIG     7
 #define ZE_NOEXEC   8
@@ -103,13 +105,14 @@
 #define ZSIG_IGN    1
 #define ZSIGKILL    9
 #define ZSIGSTOP    19
+#define ZSIGINT     2
 #define ZSIGTERM    15
 
 struct zeros_sigaction {
     unsigned long handler;
     unsigned long mask;
     unsigned int flags;
-    unsigned int reserved;
+    unsigned long restorer;
 };
 
 /* lseek() whence. */

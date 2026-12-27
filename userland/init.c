@@ -1,5 +1,12 @@
 #include <zeros/unistd.h>
 
+static volatile int handled_signal;
+
+static void record_signal(int sig)
+{
+    handled_signal = sig;
+}
+
 static void fail(const char *msg)
 {
     puts("init: FAIL ");
@@ -600,12 +607,11 @@ int main(void)
         .handler = ZSIG_IGN,
         .mask = 0,
         .flags = 0,
-        .reserved = 0
+        .restorer = 0
     };
     struct zeros_sigaction old_term;
-    if (sigaction(ZSIGTERM,
-                  (const struct zeros_sigaction *)(unsigned long)0x100000,
-                  0) != -ZE_FAULT) {
+    if (syscall6(SYS_SIGACTION, ZSIGTERM, 0x100000, 0, 0, 0, 0) !=
+        -ZE_FAULT) {
         fail("sigaction user pointer validation");
     }
     if (sigaction(ZSIGTERM, &ignore_term, &old_term) != 0) {
@@ -638,7 +644,37 @@ int main(void)
         st != 128 + ZSIGTERM) {
         fail("default signal delivery/cleanup");
     }
-    puts("init: signal disposition/delivery/cleanup ok\n");
+
+    struct zeros_sigaction caught_term = {
+        .handler = (unsigned long)record_signal,
+        .mask = (1UL << ZSIGKILL) | (1UL << ZSIGSTOP),
+        .flags = 0,
+        .restorer = 0
+    };
+    struct zeros_sigaction installed_term;
+    if (sigaction(ZSIGTERM, &caught_term, 0) != 0 ||
+        sigaction(ZSIGTERM, 0, &installed_term) != 0 ||
+        installed_term.handler != (unsigned long)record_signal ||
+        installed_term.mask != 0 || installed_term.restorer == 0) {
+        fail("sigaction handler install");
+    }
+    handled_signal = 0;
+    pid = fork();
+    if (pid < 0) {
+        fail("fork caught signal");
+    }
+    if (pid == 0) {
+        sleep_ms(100);
+        (void)kill(getppid(), ZSIGTERM);
+        _exit(0);
+    }
+    if (waitpid(pid, &st) != -ZE_INTR || handled_signal != ZSIGTERM) {
+        fail("caught signal/wait interruption");
+    }
+    if (waitpid(pid, &st) != pid || st != 0) {
+        fail("sigreturn restored wait context");
+    }
+    puts("init: signal disposition/delivery/return/wakeup ok\n");
 
     puts("init: ALL TESTS PASSED\n");
     return 0;

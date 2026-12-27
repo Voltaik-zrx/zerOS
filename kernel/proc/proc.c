@@ -832,30 +832,57 @@ int proc_sigaction(int sig, const struct zeros_sigaction *action,
     return 0;
 }
 
-int proc_kill(int pid, int sig)
+static void queue_signal(struct task *t, int sig)
 {
-    if (current == NULL || !current->is_user || pid <= 0 || sig < 0 ||
-        sig >= ZNSIG) {
-        return -ZE_INVAL;
-    }
-    struct task *t = find_task(pid);
-    if (!process_control_visible(t) || t->pid == 0) {
-        return -ZE_PERM;
-    }
-    if (sig == 0) {
-        return 0;
-    }
+    uint64_t bit = 1ULL << sig;
     if (t->sigactions[sig].handler == ZSIG_IGN) {
-        return 0;
+        return;
     }
-    t->pending_signals |= 1ULL << sig;
-    if (t->state == TASK_SLEEPING &&
-        (t->blocked_signals & (1ULL << sig)) == 0) {
+    t->pending_signals |= bit;
+    if (t->state == TASK_SLEEPING && (t->blocked_signals & bit) == 0) {
         t->wait_channel = NULL;
         t->wake_tick = 0;
         t->state = TASK_RUNNABLE;
     }
-    return 0;
+}
+
+int proc_kill(int pid, int sig)
+{
+    if (current == NULL || !current->is_user || sig < 0 ||
+        sig >= ZNSIG) {
+        return -ZE_INVAL;
+    }
+    int found = 0;
+    if (pid > 0) {
+        struct task *t = find_task(pid);
+        if (!process_control_visible(t) || t->pid == 0) {
+            return -ZE_PERM;
+        }
+        if (t->state == TASK_ZOMBIE) {
+            return sig == 0 ? 0 : -ZE_SRCH;
+        }
+        found = 1;
+        if (sig != 0) {
+            queue_signal(t, sig);
+        }
+    } else {
+        if (pid == (-2147483647 - 1)) {
+            return -ZE_INVAL;
+        }
+        int pgid = (pid == 0) ? current->pgid : -pid;
+        for (int i = 1; i < MAX_TASKS; i++) {
+            struct task *t = &tasks[i];
+            if (t->state == TASK_UNUSED || t->state == TASK_ZOMBIE ||
+                t->pgid != pgid || !process_control_visible(t)) {
+                continue;
+            }
+            found = 1;
+            if (sig != 0) {
+                queue_signal(t, sig);
+            }
+        }
+    }
+    return found ? 0 : -ZE_SRCH;
 }
 
 int proc_signal_pending(void)

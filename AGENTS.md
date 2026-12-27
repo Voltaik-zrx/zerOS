@@ -11,4 +11,4 @@
 
 ## Current next phase
 
-Caught handlers, kernel-owned `sigreturn` context, pending delivery, and interruption of waitpid/pipe/console waits have a ring-3 tested slice. Next add process-group signal delivery and foreground terminal ownership, then shell Ctrl+C/job-control integration. Keep unrelated `zbash` migration out. Commit each passing slice.
+Caught handlers, kernel-owned `sigreturn` context, pending delivery, wait interruption, and `kill(0/-pgid, sig)` have ring-3 tests. Next add foreground terminal ownership and route Ctrl+C to its group, then shell job-control integration. Keep unrelated `zbash` migration out. Commit each passing slice.

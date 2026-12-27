@@ -644,8 +644,9 @@ void syscall_dispatch(struct regs *r)
         ret = sys_pipe(a1);
         break;
     case SYS_KILL:
-        ret = (a1 > 0x7FFFFFFFULL || a2 > 0x7FFFFFFFULL)
-            ? -ZE_INVAL : proc_kill((int)a1, (int)a2);
+        ret = ((int64_t)(int32_t)a1 != (int64_t)a1 ||
+               a2 > 0x7FFFFFFFULL)
+            ? -ZE_INVAL : proc_kill((int)(int32_t)a1, (int)a2);
         break;
     case SYS_SIGACTION: {
         struct zeros_sigaction action;

@@ -43,7 +43,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
 - [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
-- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn` çerçevesi ve `waitpid`/pipe/console interruption eklendi; process-group signal ve terminal foreground owner/job control eksik)
+- [ ] Sinyaller, süreç grubu/oturum ve shell iş denetimi (caught handler, güvenli `sigreturn`, interruptible waits ve `kill(-pgid, sig)` eklendi; terminal foreground owner/job control eksik)
 
 ## M3 — VFS ve Zerofs (ilk dilim tamamlandı, 2026-12-26)
 
@@ -60,7 +60,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 
 ### Sonraki küçük aşama — süreç denetimi temeli
 
-`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Caught handler'lar kernel kayıt çerçevesi + `sigreturn` trampoline ile dönüyor; pending sinyal `waitpid`, pipe ve console beklemelerini `-ZE_INTR` ile kesebiliyor. Sırada process-group signal ve terminal foreground owner çağrıları var; sonra shell Ctrl+C/job-control entegrasyonu.
+`/bin/sh` artık tek `|` ile iki komutu çalıştırıyor; ardışık/çok aşamalı boru ve stderr yönlendirme yok. Caught handler'lar kernel kayıt çerçevesi + `sigreturn` trampoline ile dönüyor; pending sinyal `waitpid`, pipe ve console beklemelerini `-ZE_INTR` ile kesebiliyor. `kill(0, sig)` ve `kill(-pgid, sig)` process group'a gönderim yapıyor. Sıradaki dilim terminal foreground sahibi ve Ctrl+C'nin foreground group'a iletilmesi; ardından shell job-control.
 
 ## M4 — Sürücüler ve terminal altyapısı
 

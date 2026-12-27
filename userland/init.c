@@ -603,6 +603,20 @@ int main(void)
     }
     puts("init: process group/session setup ok\n");
 
+    pid = fork();
+    if (pid < 0) {
+        fail("fork process-group signal");
+    }
+    if (pid == 0) {
+        sleep_ms(500);
+        _exit(42);
+    }
+    if (setpgid(pid, pid) != 0 || kill(-pid, ZSIGINT) != 0 ||
+        waitpid(pid, &st) != pid || st != 128 + ZSIGINT) {
+        fail("process-group signal");
+    }
+    puts("init: process-group signal ok\n");
+
     struct zeros_sigaction ignore_term = {
         .handler = ZSIG_IGN,
         .mask = 0,

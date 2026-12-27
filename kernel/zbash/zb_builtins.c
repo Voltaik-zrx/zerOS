@@ -393,9 +393,12 @@ static int t_primary(struct tparser *t)
         } else if (strcmp(op, "-e") == 0 || strcmp(op, "-f") == 0 ||
                    strcmp(op, "-r") == 0) {
             is_unary = 1;
-            res = (zb_file_find(t->sh, a) != NULL);
+            int is_dir = 0;
+            res = zb_input_exists(t->sh, a, &is_dir) && !is_dir;
         } else if (strcmp(op, "-d") == 0) {
-            is_unary = 1; res = 0;
+            is_unary = 1;
+            int is_dir = 0;
+            res = zb_input_exists(t->sh, a, &is_dir) && is_dir;
         }
         if (is_unary) {
             t->i += 2;
@@ -819,18 +822,23 @@ static int b_source(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         console_puts("bash: source: filename argument required\n");
         return 2;
     }
-    struct zb_ramfile *f = zb_file_find(sh, argv[1]);
-    if (f == NULL) {
+    char *src = NULL;
+    size_t src_len = 0;
+    int is_dir = 0;
+    int frc = zb_input_read(sh, argv[1], &src, &src_len, &is_dir);
+    if (frc != 0) {
         console_puts("bash: ");
         console_puts(argv[1]);
-        console_puts(": No such file\n");
+        if (frc == -2) {
+            console_puts(": Is a directory\n");
+        } else if (frc == -3) {
+            console_puts(": out of memory\n");
+        } else {
+            console_puts(": No such file\n");
+        }
         return 1;
     }
-    char *src = zb_strndup(f->data != NULL ? f->data : "", f->len);
-    if (src == NULL) {
-        console_puts("bash: source: out of memory\n");
-        return 1;
-    }
+    (void)src_len;
     sh->source_depth++;
     int rc = zb_eval_ctx(sh, src, ctx, NULL);
     int st = sh->last_status;

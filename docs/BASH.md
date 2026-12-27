@@ -17,7 +17,7 @@
 - `;` ve satır sonuyla komut dizisi; `&&` ve `||` kısa devreli listeler.
 - `!` olumsuzlama; `|` boru hattı (en fazla 32 aşama).
 - `{ ...; }` komut grubu (aynı kabuk durumu), `( ... )` alt kabuk (değişken/fonksiyon/konum değişiklikleri yalıtılır).
-- Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Dosyalar diskte değil, kabuk belleğinde **RAM dosyası**dır; oturum boyunca yaşar.
+- Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Yazılan dosyalar diskte değil, kabuk belleğinde **RAM dosyası**dır (oturum boyunca yaşar). Okuma önce RAM dosyasına bakar; yoksa salt okunur VFS'den (`/etc/motd`, `/disk/...` gibi mutlak yollar) okur. `cat`/`wc`/`grep`/`head` dosya argümanları, `source`/`.` ve `test -e/-f/-r/-d` aynı RAM+VFS katmanını kullanır.
 - Boru aşamaları ve komut ikameleri çıktıyı konsol yakalama yığınıyla toplar; bu nedenle çekirdek komutlarının (`mem`, `uptime` vb.) `kprintf` çıktısı da boruya/redirections girebilir.
 
 ### Değişkenler ve genişletmeler
@@ -51,7 +51,7 @@
 - `:`, `true`, `false`
 - `echo [-n] [-e] [-E]` — `\n \t \r \a \b \e \f \v \\ \0NNN \xHH \c` kaçışları
 - `printf biçim [arg...]` — `%s %c %d %i %u %o %x %X %b %%`, `- + boşluk 0` bayrakları ve genişlik; biçim argümanlar bitince yinelenir. Hassasiyet/uzunluk belirteçleri dikkate alınmaz.
-- `test` / `[` — dize karşılaştırma `= == !=`, sayısal `-eq -ne -lt -le -gt -ge`, tekli `-z -n -e -f -r -d`, mantık `! -a -o` ve parantezler (parantezleri kabuk için tırnaklayın/kaçırın: `\( ... \)`).
+- `test` / `[` — dize karşılaştırma `= == !=`, sayısal `-eq -ne -lt -le -gt -ge`, tekli `-z -n -e -f -r -d`, mantık `! -a -o` ve parantezler (parantezleri kabuk için tırnaklayın/kaçırın: `\( ... \)`); `-e/-f/-r/-d` RAM ve VFS yollarına bakar.
 - `set` (argümansız değişken listesi, `set -- ...` konum parametreleri), `unset [-v] ad...`, `export ad=deger...` (yalnız kabuk içi değişken; süreç ortamı yok), `local ad[=deger]...`
 - `read [-r] [ad...]` — yalnız boru/yönlendirme girdisinden okur; son ad satırın kalanını alır; ad yoksa `REPLY`.
 - `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
@@ -71,7 +71,7 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 ## Desteklenmeyenler / sınırlar
 
 - Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
-- Gerçek dosya sistemi yok: `cd`, `pwd`, `ls`, `mkdir` yok; yönlendirme dosyaları geçici RAM dosyalarıdır. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
+- Yazma için gerçek dosya sistemi/geçerli dizin yok: `>`/`>>` yalnız RAM dosyasına yazar, VFS salt okunurdur; `cd`, `pwd`, `ls`, `mkdir` yok. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
 - Globbing, `select`, diziler, `[[ ]]`, takma ad (`alias`), `declare/typeset`, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
 - `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
@@ -94,8 +94,10 @@ kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, ...)
 kernel/zbash/zb_utilcmds.c     boru yardımcıları (cat, wc, tr, grep, head)
 ```
 
+Ayrıca `zb_util.c` RAM dosyalarını VFS üzerine bir önbellek/katman olarak sunar: yazma RAM dosyasına gider, okuma önce RAM dosyasına, yoksa salt okunur Zerofs/disk VFS'ine bakar.
+
 Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş bitince tek seferde bırakılır. Kalıcı durum `struct zbash` içindedir: değişkenler, fonksiyonlar, RAM dosyaları, konum parametreleri ve akış durumu. İleride kullanıcı alanına taşınırken yalnızca konsol yakalama, RAM dosya ve çekirdek komut geri çağrısı katmanlarının sistem çağrılarıyla değiştirilmesi hedeflenir.
 
 ## Test
 
-`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı ve sözdizimi hatası sonrası toparlanmayı doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır.
+`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı ve sözdizimi hatası sonrası toparlanmayı doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır.

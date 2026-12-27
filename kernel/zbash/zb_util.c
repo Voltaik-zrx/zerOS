@@ -4,6 +4,7 @@
 #include <zerox/string.h>
 #include <zerox/console.h>
 #include <zerox/kprintf.h>
+#include <zerox/vfs.h>
 
 /* ------------------------------------------------------------------ */
 /* small helpers                                                      */
@@ -593,6 +594,79 @@ void zb_file_clear(struct zb_ramfile *f)
     if (f->data != NULL) {
         f->data[0] = '\0';
     }
+}
+
+/* Read an input file into a freshly allocated NUL-terminated buffer. RAM
+ * files shadow the read-only Zerofs/disk VFS. Returns 0 on success, -1 when
+ * the path does not exist, -2 for a directory and -3 on allocation failure. */
+int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
+                  int *is_dir)
+{
+    if (is_dir != NULL) {
+        *is_dir = 0;
+    }
+    *out = NULL;
+    *len = 0;
+    if (name == NULL || name[0] == '\0') {
+        return -1;
+    }
+
+    const uint8_t *data;
+    size_t n;
+    struct zb_ramfile *f = zb_file_find(sh, name);
+    if (f != NULL) {
+        data = (const uint8_t *)(f->data != NULL ? f->data : "");
+        n = f->len;
+    } else {
+        struct vfs_node *node = NULL;
+        if (vfs_lookup(vfs_root(), name, &node) != 0 || node == NULL) {
+            return -1;
+        }
+        if (node->type == ZDT_DIR) {
+            if (is_dir != NULL) {
+                *is_dir = 1;
+            }
+            return -2;
+        }
+        if (node->type != ZDT_FILE) {
+            return -1;
+        }
+        data = node->data != NULL ? node->data : (const uint8_t *)"";
+        n = (size_t)node->size;
+    }
+
+    char *buf = (char *)kmalloc(n + 1);
+    if (buf == NULL) {
+        return -3;
+    }
+    if (n > 0) {
+        memcpy(buf, data, n);
+    }
+    buf[n] = '\0';
+    *out = buf;
+    *len = n;
+    return 0;
+}
+
+int zb_input_exists(struct zbash *sh, const char *name, int *is_dir)
+{
+    if (is_dir != NULL) {
+        *is_dir = 0;
+    }
+    if (name == NULL || name[0] == '\0') {
+        return 0;
+    }
+    if (zb_file_find(sh, name) != NULL) {
+        return 1;
+    }
+    struct vfs_node *node = NULL;
+    if (vfs_lookup(vfs_root(), name, &node) != 0 || node == NULL) {
+        return 0;
+    }
+    if (is_dir != NULL) {
+        *is_dir = (node->type == ZDT_DIR);
+    }
+    return 1;
 }
 
 struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate)

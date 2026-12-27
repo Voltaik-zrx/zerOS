@@ -163,12 +163,15 @@ void zb_pos_free(struct zb_pos *p);
 struct zb_func *zb_func_find(struct zbash *sh, const char *name);
 int zb_func_set(struct zbash *sh, const char *name, const char *body);
 
-/* RAM files (temporary shell storage until Zerofs exists) */
+/* RAM files (temporary shell storage), with read-only VFS fallback */
 struct zb_ramfile *zb_file_find(struct zbash *sh, const char *name);
 struct zb_ramfile *zb_file_open(struct zbash *sh, const char *name, int truncate);
 int zb_file_putc(struct zb_ramfile *f, char c);
 int zb_file_append(struct zb_ramfile *f, const char *data, size_t len);
 void zb_file_clear(struct zb_ramfile *f);
+int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
+                  int *is_dir);
+int zb_input_exists(struct zbash *sh, const char *name, int *is_dir);
 
 /* local variable frames */
 void zb_frame_push(struct zbash *sh);

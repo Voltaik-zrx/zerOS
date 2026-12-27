@@ -57,6 +57,15 @@ fi
     sleep 0.15
     printf '%s\n' 's=0; for ((i=0; i<5; i++)); do s=$((s+i)); done; echo forsum=$s,i=$i'
     sleep 0.15
+    # Read-only VFS fallback: real initramfs files, test ops and source.
+    printf '%s\n' 'cat /etc/version'
+    sleep 0.15
+    printf '%s\n' 'read line < /etc/motd; echo vfs-read=$line'
+    sleep 0.15
+    printf '%s\n' '[ -f /etc/motd ] && [ -d /etc ] && [ ! -d /etc/motd ] && echo vfs-test-ok; grep -q Welcome /etc/motd && echo vfs-grep-ok'
+    sleep 0.15
+    printf '%s\n' 'source /etc/hello.sh'
+    sleep 0.20
     # Multiline case: continuation prompt and accumulation.
     printf '%s\n' 'case foo in'
     sleep 0.20
@@ -139,6 +148,11 @@ check_line "arith-ok-3"
 check_line "comma=3,2"
 check_line "assign=6 bit=19"
 check_line "forsum=10,i=5"
+check_line "ZerOS userland initramfs ready"
+check_line "vfs-read=Welcome to ZerOS!"
+check_line "vfs-test-ok"
+check_line "vfs-grep-ok"
+check_line "vfs-source-42"
 check_line "multi-case-ok"
 check_line "multi-5"
 check_line "joined-part"

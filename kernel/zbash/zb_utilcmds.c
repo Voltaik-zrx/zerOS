@@ -36,25 +36,45 @@ struct stream {
     const char *data;
     size_t len;
     int from_file;
+    char *owned;
 };
+
+static void stream_release(struct stream *st)
+{
+    if (st->owned != NULL) {
+        kfree(st->owned);
+        st->owned = NULL;
+    }
+}
 
 static int stream_from_arg(struct zbash *sh, const char *name, struct stream *st)
 {
-    struct zb_ramfile *f = zb_file_find(sh, name);
-    if (f == NULL) {
+    char *data = NULL;
+    size_t len = 0;
+    int is_dir = 0;
+    int rc = zb_input_read(sh, name, &data, &len, &is_dir);
+    if (rc != 0) {
         console_puts("zbash: ");
         console_puts(name);
-        console_puts(": No such file\n");
+        if (rc == -2) {
+            console_puts(": Is a directory\n");
+        } else if (rc == -3) {
+            console_puts(": out of memory\n");
+        } else {
+            console_puts(": No such file\n");
+        }
         return -1;
     }
-    st->data = f->data != NULL ? f->data : "";
-    st->len = f->len;
+    st->data = data;
+    st->len = len;
     st->from_file = 1;
+    st->owned = data;
     return 0;
 }
 
 static int stream_stdin(struct zb_ctx *ctx, struct stream *st)
 {
+    st->owned = NULL;
     if (ctx == NULL || ctx->in == NULL || ctx->in_pos >= ctx->in_len) {
         st->data = "";
         st->len = 0;
@@ -82,6 +102,7 @@ static int u_cat(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         if (ctx != NULL) {
             ctx->in_pos = ctx->in_len;
         }
+        stream_release(&st);
         return 0;
     }
     int status = 0;
@@ -94,6 +115,7 @@ static int u_cat(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         for (size_t j = 0; j < st.len; j++) {
             console_putc(st.data[j]);
         }
+        stream_release(&st);
     }
     return status;
 }
@@ -180,6 +202,7 @@ static int u_wc(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         if (ctx != NULL) {
             ctx->in_pos = ctx->in_len;
         }
+        stream_release(&st);
         return 0;
     }
 
@@ -192,6 +215,7 @@ static int u_wc(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         struct wc_counts c;
         c.lines = c.words = c.bytes = 0;
         wc_count(st.data, st.len, &c);
+        stream_release(&st);
         total.lines += c.lines;
         total.words += c.words;
         total.bytes += c.bytes;
@@ -298,6 +322,7 @@ static int u_tr(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (ctx != NULL) {
         ctx->in_pos = ctx->in_len;
     }
+    stream_release(&st);
     return 0;
 }
 
@@ -506,6 +531,7 @@ static int u_grep(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         if (ctx != NULL) {
             ctx->in_pos = ctx->in_len;
         }
+        stream_release(&st);
         status = rc;
         return status;
     }
@@ -521,6 +547,7 @@ static int u_grep(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         uint64_t m = 0;
         int rc = grep_stream(&st, pat, count_only, quiet, invert, ignore_case,
                              number, &m);
+        stream_release(&st);
         total += m;
         if (rc == 0) {
             any_match = 1;
@@ -578,6 +605,7 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (ctx != NULL && i >= argc) {
         ctx->in_pos = ctx->in_len;
     }
+    stream_release(&st);
     return 0;
 }
 

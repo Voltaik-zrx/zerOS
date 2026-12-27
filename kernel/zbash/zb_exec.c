@@ -318,6 +318,7 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
     const char *saved_in = ctx->in;
     size_t saved_in_len = ctx->in_len;
     size_t saved_in_pos = ctx->in_pos;
+    char *owned_in = NULL;
 
     if (n->nwords > 0) {
         temps = (struct saved_assign *)kzalloc((size_t)n->nwords * sizeof(*temps));
@@ -398,17 +399,30 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
             goto cleanup;
         }
         if (r->type == ZB_REDIR_IN) {
-            struct zb_ramfile *f = zb_file_find(sh, name);
-            if (f == NULL) {
+            char *data = NULL;
+            size_t len = 0;
+            int is_dir = 0;
+            int rc = zb_input_read(sh, name, &data, &len, &is_dir);
+            if (rc != 0) {
                 console_puts("zbash: ");
                 console_puts(name);
-                console_puts(": No such file\n");
+                if (rc == -2) {
+                    console_puts(": Is a directory\n");
+                } else if (rc == -3) {
+                    console_puts(": out of memory\n");
+                } else {
+                    console_puts(": No such file\n");
+                }
                 zb_buf_free(&fname);
                 status = 1;
                 goto cleanup;
             }
-            ctx->in = f->data != NULL ? f->data : "";
-            ctx->in_len = f->len;
+            if (owned_in != NULL) {
+                kfree(owned_in);
+            }
+            owned_in = data;
+            ctx->in = owned_in;
+            ctx->in_len = len;
             ctx->in_pos = 0;
         } else {
             struct zb_ramfile *f = zb_file_open(sh, name,
@@ -490,6 +504,9 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
 cleanup:
     while (saved_sinks-- > 0) {
         console_pop_sink();
+    }
+    if (owned_in != NULL) {
+        kfree(owned_in);
     }
     ctx->in = saved_in;
     ctx->in_len = saved_in_len;

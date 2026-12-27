@@ -202,7 +202,9 @@ enum {
     ZB_N_FUNC,
     ZB_N_GROUP,
     ZB_N_SUBSHELL,
-    ZB_N_CASE
+    ZB_N_CASE,
+    ZB_N_ARITH,
+    ZB_N_FOR_ARITH
 };
 
 struct zb_case_item {
@@ -234,7 +236,10 @@ struct zb_node {
     int nwords;
     char *name;
     char *body_text; /* functions: raw source of the body */
-    char *word;      /* case: raw word expression */
+    char *word;      /* case: raw word expression; arith: raw expression */
+    char *arith_a;   /* C-style for: init expression */
+    char *arith_b;   /* C-style for: condition expression */
+    char *arith_c;   /* C-style for: step expression */
     struct zb_case_item *cases;
     struct zb_redir *redirs;
     int flag; /* pipeline: negated; while: until */

@@ -35,6 +35,50 @@ static void a_ws(struct arith *a)
 }
 
 static int64_t a_ternary(struct arith *a);
+static int64_t a_comma(struct arith *a);
+
+/* Read an identifier at the current position without reporting an error. */
+static int a_read_name(struct arith *a, char *name, size_t cap)
+{
+    a_ws(a);
+    if (a->i >= a->len || !zb_is_name_start(a->s[a->i])) {
+        return 0;
+    }
+    size_t n = 0;
+    while (a->i < a->len && zb_is_name_char(a->s[a->i])) {
+        if (n + 1 < cap) {
+            name[n++] = a->s[a->i];
+        }
+        a->i++;
+    }
+    name[n] = '\0';
+    return 1;
+}
+
+static int64_t a_var_get(struct arith *a, const char *name)
+{
+    const char *val = zb_var_get(a->sh, name);
+    if (val == NULL || *val == '\0') {
+        return 0;
+    }
+    int64_t out = 0;
+    if (!zb_parse_int(val, &out)) {
+        a_error(a, "variable is not an integer");
+        return 0;
+    }
+    return out;
+}
+
+static void a_var_set(struct arith *a, const char *name, int64_t value)
+{
+    struct zb_buf b;
+    zb_buf_init(&b);
+    zb_buf_put_i64(&b, value);
+    if (zb_var_set(a->sh, name, zb_buf_cstr(&b)) != 0) {
+        a_error(a, "out of memory");
+    }
+    zb_buf_free(&b);
+}
 
 static int64_t a_primary(struct arith *a)
 {
@@ -47,7 +91,7 @@ static int64_t a_primary(struct arith *a)
     char c = a->s[a->i];
     if (c == '(') {
         a->i++;
-        int64_t v = a_ternary(a);
+        int64_t v = a_comma(a);
         a_ws(a);
         if (a->i >= a->len || a->s[a->i] != ')') {
             a_error(a, "missing ')'");
@@ -135,16 +179,16 @@ static int64_t a_primary(struct arith *a)
             a->i++;
         }
         name[n] = '\0';
-        const char *val = zb_var_get(a->sh, name);
-        if (val == NULL || *val == '\0') {
-            return 0;
+        int64_t value = a_var_get(a, name);
+        a_ws(a);
+        if (a->i + 1 < a->len && a->s[a->i] == a->s[a->i + 1] &&
+            (a->s[a->i] == '+' || a->s[a->i] == '-')) {
+            int64_t delta = a->s[a->i] == '+' ? 1 : -1;
+            a->i += 2;
+            a_var_set(a, name, value + delta);
+            return value; /* postfix yields the old value */
         }
-        int64_t out = 0;
-        if (!zb_parse_int(val, &out)) {
-            a_error(a, "variable is not an integer");
-            return 0;
-        }
-        return out;
+        return value;
     }
 
     a_error(a, "unexpected character");
@@ -156,6 +200,28 @@ static int64_t a_unary(struct arith *a)
     a_ws(a);
     if (a->i < a->len) {
         char c = a->s[a->i];
+        if (c == '+' && a->i + 1 < a->len && a->s[a->i + 1] == '+') {
+            a->i += 2;
+            char name[64];
+            if (!a_read_name(a, name, sizeof(name))) {
+                a_error(a, "expected variable after '++'");
+                return 0;
+            }
+            int64_t v = a_var_get(a, name) + 1;
+            a_var_set(a, name, v);
+            return v;
+        }
+        if (c == '-' && a->i + 1 < a->len && a->s[a->i + 1] == '-') {
+            a->i += 2;
+            char name[64];
+            if (!a_read_name(a, name, sizeof(name))) {
+                a_error(a, "expected variable after '--'");
+                return 0;
+            }
+            int64_t v = a_var_get(a, name) - 1;
+            a_var_set(a, name, v);
+            return v;
+        }
         if (c == '+' || c == '-' || c == '!' || c == '~') {
             a->i++;
             int64_t v = a_unary(a);
@@ -168,21 +234,47 @@ static int64_t a_unary(struct arith *a)
     return a_primary(a);
 }
 
+static int64_t a_pow(struct arith *a)
+{
+    int64_t base = a_unary(a);
+    a_ws(a);
+    if (!a->err && a->i + 1 < a->len && a->s[a->i] == '*' &&
+        a->s[a->i + 1] == '*') {
+        a->i += 2;
+        int64_t exp = a_pow(a); /* right associative */
+        if (a->err) {
+            return 0;
+        }
+        if (exp < 0) {
+            a_error(a, "exponent less than 0");
+            return 0;
+        }
+        uint64_t result = 1;
+        uint64_t b = (uint64_t)base;
+        uint64_t e = (uint64_t)exp;
+        while (e > 0) {
+            if (e & 1u) {
+                result *= b;
+            }
+            b *= b;
+            e >>= 1;
+        }
+        return (int64_t)result;
+    }
+    return base;
+}
+
 static int64_t a_mul(struct arith *a)
 {
-    int64_t v = a_unary(a);
+    int64_t v = a_pow(a);
     for (;;) {
         a_ws(a);
         if (a->err || a->i >= a->len) break;
         char c = a->s[a->i];
         if (c != '*' && c != '/' && c != '%') break;
-        if (c == '*' && a->i + 1 < a->len && a->s[a->i + 1] == '*') {
-            /* ** exponentiation not supported; treat as error */
-            a_error(a, "unsupported operator '**'");
-            break;
-        }
+        if (c == '*' && a->i + 1 < a->len && a->s[a->i + 1] == '*') break;
         a->i++;
-        int64_t r = a_unary(a);
+        int64_t r = a_pow(a);
         if (a->err) break;
         if ((c == '/' || c == '%') && r == 0) {
             a_error(a, "division by zero");
@@ -376,6 +468,92 @@ static int64_t a_ternary(struct arith *a)
     return cond;
 }
 
+static int64_t a_assign(struct arith *a)
+{
+    a_ws(a);
+    size_t save = a->i;
+    char name[64];
+    if (!a_read_name(a, name, sizeof(name))) {
+        a->i = save;
+        return a_ternary(a);
+    }
+    a_ws(a);
+    int op = 0; /* 1:= 2:+= 3:-= 4:*= 5:/= 6:%= 7:&= 8:^= 9:|= 10:<<= 11:>>= */
+    size_t oplen = 0;
+    if (a->i < a->len) {
+        char c = a->s[a->i];
+        if (a->i + 2 < a->len && a->s[a->i + 2] == '=' &&
+            ((c == '<' && a->s[a->i + 1] == '<') ||
+             (c == '>' && a->s[a->i + 1] == '>'))) {
+            op = (c == '<') ? 10 : 11;
+            oplen = 3;
+        } else if (c == '=' &&
+                   !(a->i + 1 < a->len && a->s[a->i + 1] == '=')) {
+            op = 1;
+            oplen = 1;
+        } else if (a->i + 1 < a->len && a->s[a->i + 1] == '=') {
+            switch (c) {
+            case '+': op = 2; oplen = 2; break;
+            case '-': op = 3; oplen = 2; break;
+            case '*': op = 4; oplen = 2; break;
+            case '/': op = 5; oplen = 2; break;
+            case '%': op = 6; oplen = 2; break;
+            case '&': op = 7; oplen = 2; break;
+            case '^': op = 8; oplen = 2; break;
+            case '|': op = 9; oplen = 2; break;
+            default: break;
+            }
+        }
+    }
+    if (op == 0) {
+        a->i = save;
+        return a_ternary(a);
+    }
+    a->i += oplen;
+    int64_t rhs = a_assign(a);
+    if (a->err) {
+        return 0;
+    }
+    int64_t old = (op == 1) ? 0 : a_var_get(a, name);
+    int64_t v = rhs;
+    switch (op) {
+    case 1: v = rhs; break;
+    case 2: v = (int64_t)((uint64_t)old + (uint64_t)rhs); break;
+    case 3: v = (int64_t)((uint64_t)old - (uint64_t)rhs); break;
+    case 4: v = (int64_t)((uint64_t)old * (uint64_t)rhs); break;
+    case 5:
+        if (rhs == 0) { a_error(a, "division by zero"); return 0; }
+        v = old / rhs;
+        break;
+    case 6:
+        if (rhs == 0) { a_error(a, "division by zero"); return 0; }
+        v = old % rhs;
+        break;
+    case 7: v = old & rhs; break;
+    case 8: v = old ^ rhs; break;
+    case 9: v = old | rhs; break;
+    case 10: v = (int64_t)((uint64_t)old << (unsigned)(rhs & 63)); break;
+    case 11: v = (int64_t)((uint64_t)old >> (unsigned)(rhs & 63)); break;
+    default: break;
+    }
+    a_var_set(a, name, v);
+    return v;
+}
+
+static int64_t a_comma(struct arith *a)
+{
+    int64_t v = a_assign(a);
+    for (;;) {
+        a_ws(a);
+        if (a->err || a->i >= a->len || a->s[a->i] != ',') {
+            break;
+        }
+        a->i++;
+        v = a_assign(a);
+    }
+    return v;
+}
+
 int zb_eval_arith(struct zbash *sh, const char *expr, size_t len, int64_t *out)
 {
     struct arith a;
@@ -385,7 +563,7 @@ int zb_eval_arith(struct zbash *sh, const char *expr, size_t len, int64_t *out)
     a.i = 0;
     a.err = 0;
 
-    int64_t v = a_ternary(&a);
+    int64_t v = a_comma(&a);
     a_ws(&a);
     if (!a.err && a.i != a.len) {
         a_error(&a, "unexpected trailing characters");

@@ -50,6 +50,13 @@ fi
     sleep 0.15
     printf '%s\n' 'u=AbC; echo cs=${u^^},${u,,},${u^},${u,}; ref=u; echo ind=${!ref}'
     sleep 0.15
+    # Arithmetic command, assignments, ++/--, comma, ** and C-style for.
+    printf '%s\n' 'i=0; (( i += 2 )); (( i++ )); (( 2**3 == 8 )) && echo arith-ok-$i'
+    sleep 0.15
+    printf '%s\n' '(( a=1, b=2, a+=b )); echo comma=$a,$b; echo assign=$((a*=2)) bit=$(( (1<<4) | 3 ))'
+    sleep 0.15
+    printf '%s\n' 's=0; for ((i=0; i<5; i++)); do s=$((s+i)); done; echo forsum=$s,i=$i'
+    sleep 0.15
     # Multiline case: continuation prompt and accumulation.
     printf '%s\n' 'case foo in'
     sleep 0.20
@@ -128,6 +135,10 @@ check_line "sub=bin neg=.exe len=17"
 check_line "rep=aXbcabc all=aXbcaXbc pre=Aabc suf=abcA amp=ab[b]cabc"
 check_line "cs=ABC,abc,AbC,abC"
 check_line "ind=AbC"
+check_line "arith-ok-3"
+check_line "comma=3,2"
+check_line "assign=6 bit=19"
+check_line "forsum=10,i=5"
 check_line "multi-case-ok"
 check_line "multi-5"
 check_line "joined-part"

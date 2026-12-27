@@ -19,7 +19,9 @@ enum {
     T_REDIR_OUT,    /* > */
     T_REDIR_APPEND, /* >> */
     T_REDIR_IN,     /* < */
-    T_DSEMI         /* ;; */
+    T_DSEMI,        /* ;; */
+    T_AMP,          /* single & (unsupported outside arithmetic) */
+    T_DLESS         /* << (here-doc marker; unsupported for now) */
 };
 
 struct token {
@@ -477,8 +479,11 @@ static int lex_all(struct lexer *lx)
                 }
                 continue;
             }
-            lex_error(lx, 0, "background jobs (&) are not supported");
-            return -1;
+            lx->i++;
+            if (lex_push(lx, T_AMP, NULL, 0, pos, lx->i) != 0) {
+                return -1;
+            }
+            continue;
         }
         if (c == '>') {
             size_t pos = lx->i;
@@ -498,8 +503,13 @@ static int lex_all(struct lexer *lx)
         if (c == '<') {
             size_t pos = lx->i;
             if (lx->i + 1 < len && src[lx->i + 1] == '<') {
-                lex_error(lx, 0, "here-documents are not supported");
-                return -1;
+                /* Kept as a token so arithmetic commands can contain <<;
+                 * the parser still rejects here-documents outside them. */
+                lx->i += 2;
+                if (lex_push(lx, T_DLESS, NULL, 0, pos, lx->i) != 0) {
+                    return -1;
+                }
+                continue;
             }
             lx->i++;
             if (lex_push(lx, T_REDIR_IN, NULL, 0, pos, lx->i) != 0) {
@@ -808,6 +818,16 @@ static struct zb_node *parse_simple(struct parser *p)
             nredirs++;
             continue;
         }
+        if (t->type == T_AMP) {
+            wvec_free(&wv);
+            p_error(p, 0, "background jobs (&) are not supported");
+            return NULL;
+        }
+        if (t->type == T_DLESS) {
+            wvec_free(&wv);
+            p_error(p, 0, "here-documents are not supported");
+            return NULL;
+        }
         if (t->type == T_WORD) {
             advance(p);
             if (wvec_push(p, &wv, t->text) != 0) {
@@ -850,7 +870,8 @@ static int is_compound_node(struct zb_node *n)
     }
     return n->type == ZB_N_GROUP || n->type == ZB_N_SUBSHELL ||
            n->type == ZB_N_IF || n->type == ZB_N_WHILE ||
-           n->type == ZB_N_FOR || n->type == ZB_N_CASE;
+           n->type == ZB_N_FOR || n->type == ZB_N_FOR_ARITH ||
+           n->type == ZB_N_CASE || n->type == ZB_N_ARITH;
 }
 
 static struct zb_node *parse_function_def(struct parser *p, char *name)
@@ -1124,9 +1145,141 @@ static struct zb_node *parse_case(struct parser *p)
     return n;
 }
 
+static int is_double_lparen(struct parser *p)
+{
+    struct token *a = peek(p);
+    struct token *b = peek_n(p, 1);
+    return a->type == T_LPAREN && b->type == T_LPAREN && a->end == b->pos;
+}
+
+/* Consume (( ... )) and return the raw arithmetic expression text. */
+static char *parse_double_paren_expr(struct parser *p)
+{
+    advance(p); /* first ( */
+    struct token *open2 = advance(p); /* second ( */
+    size_t start = open2->end;
+    int depth = 0;
+    int found = 0;
+    size_t end_pos = 0;
+
+    while (peek(p)->type != T_EOF) {
+        struct token *t = peek(p);
+        if (t->type == T_LPAREN) {
+            depth++;
+            advance(p);
+        } else if (t->type == T_RPAREN) {
+            if (depth == 0) {
+                if (peek_n(p, 1)->type == T_RPAREN) {
+                    end_pos = t->pos;
+                    advance(p);
+                    advance(p);
+                    found = 1;
+                    break;
+                }
+                p_error(p, 0, "expected '))' to close arithmetic expression");
+                return NULL;
+            }
+            depth--;
+            advance(p);
+        } else {
+            advance(p);
+        }
+    }
+    if (!found) {
+        p_error(p, 1, "unexpected end of input in arithmetic expression");
+        return NULL;
+    }
+    char *expr = zb_arena_strndup(p->arena, p->src + start, end_pos - start);
+    if (expr == NULL) {
+        p_error(p, 0, "out of memory");
+    }
+    return expr;
+}
+
+static struct zb_node *parse_arith_command(struct parser *p)
+{
+    char *expr = parse_double_paren_expr(p);
+    if (expr == NULL) {
+        return NULL;
+    }
+    struct zb_node *n = new_node(p, ZB_N_ARITH);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->word = expr;
+    return n;
+}
+
+static struct zb_node *parse_for_arith(struct parser *p)
+{
+    char *expr = parse_double_paren_expr(p);
+    if (expr == NULL) {
+        return NULL;
+    }
+
+    int semis[2];
+    int nsemi = 0;
+    int depth = 0;
+    for (size_t i = 0; expr[i] != '\0'; i++) {
+        char c = expr[i];
+        if (c == '(') {
+            depth++;
+        } else if (c == ')' && depth > 0) {
+            depth--;
+        } else if (c == ';' && depth == 0) {
+            if (nsemi >= 2) {
+                p_error(p, 0, "too many ';' in arithmetic 'for'");
+                return NULL;
+            }
+            semis[nsemi++] = (int)i;
+        }
+    }
+    if (nsemi != 2) {
+        p_error(p, 0, "arithmetic 'for' needs two ';' separators");
+        return NULL;
+    }
+    char *init = zb_arena_strndup(p->arena, expr, (size_t)semis[0]);
+    char *cond = zb_arena_strndup(p->arena, expr + semis[0] + 1,
+                                  (size_t)(semis[1] - semis[0] - 1));
+    char *step = zb_arena_strdup(p->arena, expr + semis[1] + 1);
+    if (init == NULL || cond == NULL || step == NULL) {
+        p_error(p, 0, "out of memory");
+        return NULL;
+    }
+
+    skip_seps(p);
+    if (peek(p)->type == T_EOF) {
+        p_error(p, 1, "unexpected end of input in arithmetic 'for'");
+        return NULL;
+    }
+    if (expect_word(p, "do") != 0) {
+        return NULL;
+    }
+    struct zb_node *body = parse_list(p, "done", NULL, NULL, 0, 0);
+    if (p->failed) {
+        return NULL;
+    }
+    if (expect_word(p, "done") != 0) {
+        return NULL;
+    }
+
+    struct zb_node *n = new_node(p, ZB_N_FOR_ARITH);
+    if (n == NULL) {
+        return NULL;
+    }
+    n->arith_a = init;
+    n->arith_b = cond;
+    n->arith_c = step;
+    n->a = body;
+    return n;
+}
+
 static struct zb_node *parse_for(struct parser *p)
 {
     advance(p); /* for */
+    if (is_double_lparen(p)) {
+        return parse_for_arith(p);
+    }
     if (peek(p)->type != T_WORD || !zb_is_name_start(peek(p)->text[0])) {
         if (peek(p)->type == T_EOF) {
             p_error(p, 1, "unexpected end of input after 'for'");
@@ -1287,6 +1440,9 @@ static struct zb_node *parse_command(struct parser *p)
         return NULL;
     }
     if (t->type == T_LPAREN) {
+        if (is_double_lparen(p)) {
+            return parse_arith_command(p);
+        }
         return parse_subshell(p);
     }
     if (t->type == T_RPAREN) {

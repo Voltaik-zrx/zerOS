@@ -714,6 +714,70 @@ static int exec_for(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
     return node_status(sh, status);
 }
 
+static int arith_eval_raw(struct zbash *sh, const char *expr, int64_t *out)
+{
+    return zb_eval_arith(sh, expr, strlen(expr), out);
+}
+
+static int exec_arith(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
+{
+    (void)ctx;
+    int64_t v = 0;
+    if (arith_eval_raw(sh, n->word, &v) != 0) {
+        return node_status(sh, 1);
+    }
+    return node_status(sh, v == 0 ? 1 : 0);
+}
+
+static int exec_for_arith(struct zbash *sh, struct zb_ctx *ctx,
+                          struct zb_node *n)
+{
+    int64_t v = 0;
+    if (n->arith_a != NULL && n->arith_a[0] != '\0' &&
+        arith_eval_raw(sh, n->arith_a, &v) != 0) {
+        return node_status(sh, 1);
+    }
+    int status = 0;
+    for (;;) {
+        if (n->arith_b != NULL && n->arith_b[0] != '\0') {
+            v = 0;
+            if (arith_eval_raw(sh, n->arith_b, &v) != 0) {
+                status = 1;
+                break;
+            }
+            if (v == 0) {
+                break;
+            }
+        }
+        status = exec_node(sh, ctx, n->a);
+        if (sh->flow == ZB_FLOW_BREAK) {
+            if (sh->flow_level <= 1) {
+                zb_clear_flow(sh);
+                status = 0;
+                break;
+            }
+            sh->flow_level--;
+            break;
+        }
+        if (sh->flow == ZB_FLOW_CONTINUE) {
+            if (sh->flow_level <= 1) {
+                zb_clear_flow(sh);
+            } else {
+                sh->flow_level--;
+                break;
+            }
+        } else if (sh->flow != ZB_FLOW_NONE) {
+            break;
+        }
+        if (n->arith_c != NULL && n->arith_c[0] != '\0' &&
+            arith_eval_raw(sh, n->arith_c, &v) != 0) {
+            status = 1;
+            break;
+        }
+    }
+    return node_status(sh, status);
+}
+
 static int exec_case(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
 {
     struct zb_buf wb;
@@ -806,6 +870,10 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
         return exec_for(sh, ctx, n);
     case ZB_N_CASE:
         return exec_case(sh, ctx, n);
+    case ZB_N_ARITH:
+        return exec_arith(sh, ctx, n);
+    case ZB_N_FOR_ARITH:
+        return exec_for_arith(sh, ctx, n);
     case ZB_N_FUNC:
         if (zb_func_set(sh, n->name, n->body_text) != 0) {
             cmd_error(NULL, "out of memory");

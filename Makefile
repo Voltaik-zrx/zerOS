@@ -16,7 +16,7 @@ QEMU_DISK := -drive file=$(DISKIMG),format=raw,if=ide,index=0,media=disk,snapsho
 CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
            -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=small \
-           -Ikernel/include -Iinclude
+           -Ikernel/include -Iinclude -MMD -MP
 LDFLAGS := -m elf_x86_64 -T linker.ld -nostdlib -z max-page-size=0x1000
 
 C_SOURCES := \
@@ -65,7 +65,7 @@ ASM32_OBJECTS := $(patsubst %.S,$(BUILD)/%.o,$(ASM32_SOURCES))
 USER_CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
                 -ffreestanding -fno-builtin -fno-stack-protector \
                 -fno-pic -fno-pie -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
-                -mcmodel=large -fno-asynchronous-unwind-tables -Iinclude -Iuserland/include
+                -mcmodel=large -fno-asynchronous-unwind-tables -Iinclude -Iuserland/include -MMD -MP
 USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-T,userland/user.ld \
                 -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
 USER_PROGS   := init child sh cat ls
@@ -158,6 +158,9 @@ run-headless: $(ISO) $(DISKIMG)
 
 test: $(ISO) $(DISKIMG)
 	./scripts/test.sh
+
+# Header dependency files emitted by -MMD (missing on a fresh tree).
+-include $(C_OBJECTS:.o=.d) $(addprefix $(BUILD)/user/,$(addsuffix .d,$(USER_PROGS) syscall ulib))
 
 clean:
 	rm -rf $(BUILD)

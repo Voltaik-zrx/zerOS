@@ -21,8 +21,9 @@ enum {
     T_REDIR_IN,     /* < */
     T_DSEMI,        /* ;; */
     T_AMP,          /* single & (unsupported outside arithmetic) */
-    T_DLESS,        /* << (here-doc marker; unsupported for now) */
-    T_HERESTRING    /* <<< */
+    T_DLESS,        /* << */
+    T_HERESTRING,   /* <<< */
+    T_HEREDOC       /* resolved body */
 };
 
 struct token {
@@ -571,6 +572,94 @@ static int lex_all(struct lexer *lx)
     return 0;
 }
 
+/* Resolve here-document bodies after lexing. Body text is opaque to the
+ * lexer, so tokens produced from it are removed before parsing the AST. */
+static int lex_consume_heredocs(struct lexer *lx)
+{
+    size_t active_newline = (size_t)-1;
+    size_t body_cursor = 0;
+    for (int i = 0; i + 1 < lx->ntoks; i++) {
+        struct token *op = &lx->toks[i];
+        if (op->type != T_DLESS) continue;
+        /* The same token represents << inside (( arithmetic )). Preserve
+         * that operator when its nearest raw opener has no closing pair yet. */
+        size_t last_open = (size_t)-1, last_close = (size_t)-1;
+        for (size_t p = 0; p + 1 < op->pos; p++) {
+            if (lx->src[p] == '(' && lx->src[p + 1] == '(') last_open = p;
+            if (lx->src[p] == ')' && lx->src[p + 1] == ')') last_close = p;
+        }
+        if (last_open != (size_t)-1 &&
+            (last_close == (size_t)-1 || last_open > last_close)) continue;
+        struct token *delimiter = &lx->toks[i + 1];
+        if (delimiter->type != T_WORD) {
+            lex_error(lx, 0, "expected here-document delimiter");
+            return -1;
+        }
+        const char *nl = NULL;
+        for (size_t p = op->end; p < lx->len; p++) {
+            if (lx->src[p] == '\n') { nl = lx->src + p; break; }
+        }
+        if (nl == NULL) {
+            lex_error(lx, 1, "here-document needs a body line");
+            return -1;
+        }
+        size_t nlpos = (size_t)(nl - lx->src);
+        if (nlpos != active_newline) {
+            active_newline = nlpos;
+            body_cursor = nlpos + 1;
+        }
+        size_t body_start = body_cursor;
+        size_t delim_len = strlen(delimiter->text);
+        size_t line = body_cursor;
+        size_t body_end = (size_t)-1;
+        size_t after_delim = 0;
+        while (line <= lx->len) {
+            size_t end = line;
+            while (end < lx->len && lx->src[end] != '\n') end++;
+            size_t cmp_end = end;
+            if (cmp_end > line && lx->src[cmp_end - 1] == '\r') cmp_end--;
+            if (cmp_end - line == delim_len &&
+                memcmp(lx->src + line, delimiter->text, delim_len) == 0) {
+                body_end = line;
+                after_delim = end < lx->len ? end + 1 : end;
+                break;
+            }
+            if (end == lx->len) break;
+            line = end + 1;
+        }
+        if (body_end == (size_t)-1) {
+            lex_error(lx, 1, "unterminated here-document");
+            return -1;
+        }
+        char *body = zb_arena_strndup(lx->arena, lx->src + body_start,
+                                      body_end - body_start);
+        if (body == NULL) {
+            lex_error(lx, 0, "out of memory");
+            return -1;
+        }
+        delimiter->text = body;
+        op->type = T_HEREDOC;
+        for (int j = i + 2; j < lx->ntoks; j++) {
+            if (lx->toks[j].pos >= body_start &&
+                lx->toks[j].pos < after_delim) {
+                lx->toks[j].type = -1;
+            }
+        }
+        body_cursor = after_delim;
+    }
+    for (int i = 0; i < lx->ntoks; i++) {
+        if (lx->toks[i].type != T_DLESS) continue;
+        lex_error(lx, 1, "here-document needs a body line");
+        return -1;
+    }
+    int out = 0;
+    for (int i = 0; i < lx->ntoks; i++) {
+        if (lx->toks[i].type != -1) lx->toks[out++] = lx->toks[i];
+    }
+    lx->ntoks = out;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* parser                                                             */
 /* ------------------------------------------------------------------ */
@@ -797,11 +886,13 @@ static struct zb_node *parse_simple(struct parser *p)
             break;
         }
         if (t->type == T_REDIR_OUT || t->type == T_REDIR_APPEND ||
-            t->type == T_REDIR_IN || t->type == T_HERESTRING) {
+            t->type == T_REDIR_IN || t->type == T_HERESTRING ||
+            t->type == T_HEREDOC) {
             int rtype = ZB_REDIR_OUT;
             if (t->type == T_REDIR_APPEND) rtype = ZB_REDIR_APPEND;
             if (t->type == T_REDIR_IN) rtype = ZB_REDIR_IN;
             if (t->type == T_HERESTRING) rtype = ZB_REDIR_HERESTR;
+            if (t->type == T_HEREDOC) rtype = ZB_REDIR_HEREDOC;
             advance(p);
             if (peek(p)->type != T_WORD) {
                 if (peek(p)->type == T_EOF) {
@@ -823,6 +914,7 @@ static struct zb_node *parse_simple(struct parser *p)
             memset(r, 0, sizeof(*r));
             r->type = rtype;
             r->word = wt->text;
+            r->quoted = wt->quoted;
             *rtail = r;
             rtail = &r->next;
             nredirs++;
@@ -1669,7 +1761,7 @@ int zb_parse(const char *src, struct zb_arena *arena, struct zb_node **out,
         }
     }
 
-    if (lex_all(&lx) != 0) {
+    if (lex_all(&lx) != 0 || lex_consume_heredocs(&lx) != 0) {
         int rc = lx.incomplete ? ZBASH_INCOMPLETE : ZBASH_ERROR;
         if (lx.toks != NULL) {
             kfree(lx.toks);

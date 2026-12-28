@@ -268,11 +268,13 @@ enum {
     ZB_REDIR_OUT = 1,
     ZB_REDIR_APPEND,
     ZB_REDIR_IN,
-    ZB_REDIR_HERESTR
+    ZB_REDIR_HERESTR,
+    ZB_REDIR_HEREDOC
 };
 
 struct zb_redir {
     int type;
+    int quoted;
     char *word;
     struct zb_redir *next;
 };

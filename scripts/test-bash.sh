@@ -30,6 +30,16 @@ fi
     sleep 0.15
     printf '%s\n' 'read line <<< "here string"; echo here=$line'
     sleep 0.15
+    printf '%s\n' 'name=ZerOS; read line <<EOF'
+    printf '%s\n' 'hello $name'
+    printf '%s\n' 'EOF'
+    sleep 0.20
+    printf '%s\n' 'echo heredoc=$line; read line <<"EOF"'
+    printf '%s\n' '$name'
+    printf '%s\n' 'EOF'
+    sleep 0.20
+    printf '%s\n' 'echo heredoc-literal=$line'
+    sleep 0.15
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -288,6 +298,8 @@ check "rc=7"
 check "lines=2"
 check_line "z:007"
 check_line "here=here string"
+check_line "heredoc=hello ZerOS"
+check_line "heredoc-literal=\$name"
 check_line "AA"
 check_line "CC"
 check "src=ok"

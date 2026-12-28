@@ -410,6 +410,33 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
 
     /* Set up redirections before running the command. */
     for (struct zb_redir *r = n->redirs; r != NULL; r = r->next) {
+        if (r->type == ZB_REDIR_HEREDOC) {
+            char *data = NULL;
+            size_t len = 0;
+            if (r->quoted) {
+                data = zb_strdup(r->word);
+                if (data != NULL) len = strlen(data);
+            } else {
+                struct zb_buf expanded;
+                zb_buf_init(&expanded);
+                if (zb_expand_plain(sh, r->word, &expanded) == 0) {
+                    data = zb_buf_take(&expanded, &len);
+                } else {
+                    zb_buf_free(&expanded);
+                }
+            }
+            if (data == NULL) {
+                cmd_error(NULL, "out of memory or invalid here-document expansion");
+                status = 1;
+                goto cleanup;
+            }
+            if (owned_in != NULL) kfree(owned_in);
+            owned_in = data;
+            ctx->in = owned_in;
+            ctx->in_len = len;
+            ctx->in_pos = 0;
+            continue;
+        }
         struct zb_buf fname;
         zb_buf_init(&fname);
         if (zb_expand_plain(sh, r->word, &fname) != 0) {

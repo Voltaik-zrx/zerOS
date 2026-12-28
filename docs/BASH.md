@@ -85,7 +85,7 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 - Yazma için genel VFS entegrasyonu yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch`, `cp` ve `mv` yalnız oturumluk RAM katmanına yazar; `/dev/ram0` içeriği kullanıcı alanı fd API'siyle paylaşılabilir ama zbash yazımı henüz paylaşılmaz. RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur; sembolik/sert bağlantı, izin ve zaman damgası korunumu yoktur. Genel fd kopyalama (`2>&N`, `N>&M`) desteklenmez.
 - `select`, diziler, `[[ ]]`, takma ad (`alias`), `declare/typeset`, süslü parantez genişletme (`{a,b}`), tilde genişletme (`~`), genişletilmiş glob (`?(...)`, `@(...)`, `**`), `nullglob`/`failglob`/`dotglob` seçenekleri, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
-- `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
+- `stdout` ve `stderr` için ayrı konsol hedefleri vardır; `2>&1` stderr hedefini o andaki stdout hedefine kopyalar. Boru yakalaması stdout'u toplar; stderr ayrıca yönlendirilmedikçe terminale gider.
 - Komut ikamesi ve boru aşamaları gerçek süreç değil, derin kopyalanmış kabuk durumuyla yalıtılır; yakalama tamponları ve tüm aygıt girdileri için henüz genel üst sınır yok (64 KiB RAM disk girdisi desteklenir).
 - `read` yalnız tek baytlık geri silme destekler; etkileşimli `read` geçmiş/sekme tamamlama sunmaz, en fazla 255 bayt okur.
 - Çekirdek kabuğu tek görevlidir; komutlar çalışırken Ctrl+C kesmesi işlenmez (etkileşimli `read` sırasında Ctrl+C okumayı iptal eder).

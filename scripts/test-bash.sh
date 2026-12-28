@@ -28,6 +28,8 @@ fi
     sleep 0.20
     printf '%s\n' 'printf "%s:%03d\n" z 7'
     sleep 0.15
+    printf '%s\n' 'read line <<< "here string"; echo here=$line'
+    sleep 0.15
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -285,6 +287,7 @@ check "f-hi-1"
 check "rc=7"
 check "lines=2"
 check_line "z:007"
+check_line "here=here string"
 check_line "AA"
 check_line "CC"
 check "src=ok"

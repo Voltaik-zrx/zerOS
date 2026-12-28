@@ -424,32 +424,51 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
             status = 1;
             goto cleanup;
         }
-        if (r->type == ZB_REDIR_IN) {
-            char *data = NULL;
-            size_t len = 0;
-            int is_dir = 0;
-            int rc = zb_input_read(sh, name, &data, &len, &is_dir);
-            if (rc != 0) {
-                console_puts("zbash: ");
-                console_puts(name);
-                if (rc == -2) {
-                    console_puts(": Is a directory\n");
-                } else if (rc == -3) {
-                    console_puts(": out of memory\n");
-                } else {
-                    console_puts(": No such file\n");
+        if (r->type == ZB_REDIR_IN || r->type == ZB_REDIR_HERESTR) {
+            if (r->type == ZB_REDIR_HERESTR) {
+                size_t len = strlen(name);
+                char *data = (char *)kmalloc(len + 2);
+                if (data == NULL) {
+                    cmd_error(NULL, "out of memory");
+                    zb_buf_free(&fname);
+                    status = 1;
+                    goto cleanup;
                 }
-                zb_buf_free(&fname);
-                status = 1;
-                goto cleanup;
+                memcpy(data, name, len);
+                data[len] = '\n';
+                data[len + 1] = '\0';
+                if (owned_in != NULL) kfree(owned_in);
+                owned_in = data;
+                ctx->in = owned_in;
+                ctx->in_len = len + 1;
+                ctx->in_pos = 0;
+            } else {
+                char *data = NULL;
+                size_t len = 0;
+                int is_dir = 0;
+                int rc = zb_input_read(sh, name, &data, &len, &is_dir);
+                if (rc != 0) {
+                    console_puts("zbash: ");
+                    console_puts(name);
+                    if (rc == -2) {
+                        console_puts(": Is a directory\n");
+                    } else if (rc == -3) {
+                        console_puts(": out of memory\n");
+                    } else {
+                        console_puts(": No such file\n");
+                    }
+                    zb_buf_free(&fname);
+                    status = 1;
+                    goto cleanup;
+                }
+                if (owned_in != NULL) {
+                    kfree(owned_in);
+                }
+                owned_in = data;
+                ctx->in = owned_in;
+                ctx->in_len = len;
+                ctx->in_pos = 0;
             }
-            if (owned_in != NULL) {
-                kfree(owned_in);
-            }
-            owned_in = data;
-            ctx->in = owned_in;
-            ctx->in_len = len;
-            ctx->in_pos = 0;
         } else {
             struct zb_ramfile *f = NULL;
             int frc = zb_file_open(sh, name, r->type == ZB_REDIR_OUT, &f);

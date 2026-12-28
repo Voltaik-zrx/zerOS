@@ -21,7 +21,8 @@ enum {
     T_REDIR_IN,     /* < */
     T_DSEMI,        /* ;; */
     T_AMP,          /* single & (unsupported outside arithmetic) */
-    T_DLESS         /* << (here-doc marker; unsupported for now) */
+    T_DLESS,        /* << (here-doc marker; unsupported for now) */
+    T_HERESTRING    /* <<< */
 };
 
 struct token {
@@ -502,6 +503,14 @@ static int lex_all(struct lexer *lx)
         }
         if (c == '<') {
             size_t pos = lx->i;
+            if (lx->i + 2 < len && src[lx->i + 1] == '<' &&
+                src[lx->i + 2] == '<') {
+                lx->i += 3;
+                if (lex_push(lx, T_HERESTRING, NULL, 0, pos, lx->i) != 0) {
+                    return -1;
+                }
+                continue;
+            }
             if (lx->i + 1 < len && src[lx->i + 1] == '<') {
                 /* Kept as a token so arithmetic commands can contain <<;
                  * the parser still rejects here-documents outside them. */
@@ -788,10 +797,11 @@ static struct zb_node *parse_simple(struct parser *p)
             break;
         }
         if (t->type == T_REDIR_OUT || t->type == T_REDIR_APPEND ||
-            t->type == T_REDIR_IN) {
+            t->type == T_REDIR_IN || t->type == T_HERESTRING) {
             int rtype = ZB_REDIR_OUT;
             if (t->type == T_REDIR_APPEND) rtype = ZB_REDIR_APPEND;
             if (t->type == T_REDIR_IN) rtype = ZB_REDIR_IN;
+            if (t->type == T_HERESTRING) rtype = ZB_REDIR_HERESTR;
             advance(p);
             if (peek(p)->type != T_WORD) {
                 if (peek(p)->type == T_EOF) {
@@ -825,7 +835,7 @@ static struct zb_node *parse_simple(struct parser *p)
         }
         if (t->type == T_DLESS) {
             wvec_free(&wv);
-            p_error(p, 0, "here-documents are not supported");
+            p_error(p, 0, "here-documents are not supported yet");
             return NULL;
         }
         if (t->type == T_WORD) {

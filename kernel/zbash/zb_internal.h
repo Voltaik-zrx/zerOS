@@ -267,7 +267,8 @@ struct zb_case_item {
 enum {
     ZB_REDIR_OUT = 1,
     ZB_REDIR_APPEND,
-    ZB_REDIR_IN
+    ZB_REDIR_IN,
+    ZB_REDIR_HERESTR
 };
 
 struct zb_redir {

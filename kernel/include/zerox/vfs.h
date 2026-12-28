@@ -11,6 +11,7 @@ enum vfs_device {
     VFS_DEVICE_PROC_UPTIME,
     VFS_DEVICE_PROC_MEMINFO,
     VFS_DEVICE_PROC_PARTITIONS,
+    VFS_DEVICE_RAMDISK,
 };
 
 struct vfs_node {

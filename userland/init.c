@@ -175,6 +175,49 @@ int main(void)
     close(fd);
     puts("init: /dev/zero read ok\n");
 
+    if (stat("/dev/ram0", &info) < 0 || info.type != ZDT_FILE ||
+        info.size != 65536) {
+        fail("stat /dev/ram0");
+    }
+    fd = open("/dev/ram0", ZO_RDWR);
+    if (fd < 0) {
+        fail("open /dev/ram0");
+    }
+    if (write(fd, "ram0-data", 9) != 9 ||
+        lseek(fd, 0, ZSEEK_SET) != 0 || read(fd, buf, 9) != 9 ||
+        memcmp(buf, "ram0-data", 9) != 0) {
+        fail("read/write /dev/ram0");
+    }
+    if (lseek(fd, 65532, ZSEEK_SET) != 65532 || write(fd, "tail", 4) != 4) {
+        fail("write /dev/ram0 tail");
+    }
+    if (write(fd, "x", 1) != -ZE_NOSPC) {
+        fail("/dev/ram0 capacity bound");
+    }
+    close(fd);
+    fd = open("/dev/ram0", ZO_RDONLY);
+    if (fd < 0 || lseek(fd, 65532, ZSEEK_SET) != 65532 ||
+        read(fd, buf, 4) != 4 || memcmp(buf, "tail", 4) != 0) {
+        fail("reopen /dev/ram0");
+    }
+    close(fd);
+    fd = open("/dev/ram0", ZO_WRONLY | ZO_TRUNC);
+    if (fd < 0) {
+        fail("truncate /dev/ram0");
+    }
+    close(fd);
+    fd = open("/dev/ram0", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, 9) != 9) {
+        fail("read cleared /dev/ram0");
+    }
+    for (int i = 0; i < 9; i++) {
+        if (buf[i] != 0) {
+            fail("cleared /dev/ram0 contents");
+        }
+    }
+    close(fd);
+    puts("init: /dev/ram0 RAM disk ok\n");
+
     fd = open("/proc/meminfo", ZO_RDONLY);
     if (fd < 0) {
         fail("open /proc/meminfo");

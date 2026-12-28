@@ -79,7 +79,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     procfs_init();
     ramfs_init();
     kprintf("[vfs] /proc uptime, memory and partition information ready\n");
-    kprintf("[vfs] /dev/null and /dev/zero devices ready\n");
+    kprintf("[vfs] /dev/null, /dev/zero and /dev/ram0 devices ready\n");
     proc_init();
     kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 

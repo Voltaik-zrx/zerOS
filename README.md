@@ -24,6 +24,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - initramfs: `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
 - **ATA sürücüsü ve disk mount:**
   - `kernel/drivers/ata.c`: primary bus ATA sürücüsü — IDENTIFY (model/sektör sayısı), LBA28 sektör okuma/yazma + FLUSH CACHE, PCI bus-master DMA (IRQ14, hata/zaman aşımında PIO yedeği), MBR/GPT bölüm tablosu ayrıştırma
+  - `kernel/drivers/ramdisk.c`: 64 KiB (128 sektör) geçici RAM disk; sektör okuma/yazma API'si ve `/dev/ram0` bayt aygıtı (`O_TRUNC` sıfırlar)
   - Önyüklemede ilk ATA diskin MBR'i taranır, 0x83 (Linux) bölümündeki Zerofs imajı belleğe okunup `/disk` altına bağlanır (`zerofs_mount_first_partition`); disk yoksa atlanır
   - Test diski `scripts/mkdiskimg.py` ile üretilir (MBR + Zerofs imajı) ve QEMU'da primary master olarak bağlanır (`make test` kapsamında)
 - **Süreçler ve kullanıcı alanı:**
@@ -93,7 +94,7 @@ kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, y
 kernel/fs/                  VFS düğüm ağacı, Zerofs imaj ayrıştırıcı, dosya tanımlayıcı nesneleri
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
-kernel/drivers/             birleşik konsol (VGA + seri), ATA PIO sürücüsü
+kernel/drivers/             birleşik konsol (VGA + seri), ATA (DMA/PIO) ve RAM disk sürücüsü
 kernel/mm/                  PMM (bitmap), VMM (dinamik sayfa tabloları + adres alanları), kheap
 kernel/proc/                görevler, fd/cwd, zamanlayıcı, ELF64 yükleyici, sistem çağrıları
 userland/                   freestanding init/child/sh/cat/ls, crt0, syscall ve mini libc
@@ -106,7 +107,7 @@ kernel/include/zerox/       başlıklar
 ## Bilinen sınırlar (0.1.0)
 
 - Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
-- Dosya sistemi salt okunurdur: initramfs + MBR/GPT'deki Zerofs bölümleri (`/disk`, mount syscall ile ek yollar). Yazılabilir `/tmp` ramfs vardır (dosya başına 1 MiB, kalıcı değil); kalıcı yazılabilir disk dosya sistemi, ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü LBA28 (128 GiB'e kadar), primary bus ve tek sektörlük DMA tamponuyla sınırlıdır; DMA başarısız olursa PIO'ya düşer.
+- Dosya sistemi salt okunurdur: initramfs + MBR/GPT'deki Zerofs bölümleri (`/disk`, mount syscall ile ek yollar). Yazılabilir `/tmp` ramfs (dosya başına 1 MiB) ve 64 KiB'lik `/dev/ram0` RAM disk aygıtı vardır; ikisi de kalıcı değildir. Kalıcı yazılabilir disk dosya sistemi, ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü LBA28 (128 GiB'e kadar), primary bus ve tek sektörlük DMA tamponuyla sınırlıdır; DMA başarısız olursa PIO'ya düşer.
 - Seri giriş anketle (polling) okunur; klavye kesmeyle gelir. Kullanıcı `read(0, ...)` giriş beklerken süreç `proc_sleep` ile uyur, böylece diğer kullanıcı görevleri çalışmaya devam eder.
 - Kheap 64 KiB sanal pencerede başlar ve talep geldikçe VMM ile büyür; hazırda bekleyen sayfa havuzu veya slab önbellek yoktur, büyüyen heap sayfaları geri verilmez.
 - Çekirdek hâlâ 1 MiB'de kimlik eşlemeli çalışır; yüksek yarıya (higher-half) taşınmadı. Düşük 1 GiB eşlemesi kullanıcı adres alanlarına süpervizör olarak paylaştırılır, ring 3 erişemez.

@@ -14,6 +14,7 @@
 #include <zerox/pmm.h>
 #include <zerox/timer.h>
 #include <zerox/ata.h>
+#include <zerox/ramdisk.h>
 #include <zeros/syscall.h>
 
 static struct vfs_node *root_node;
@@ -102,8 +103,9 @@ struct vfs_node *vfs_root(void)
     return root_node;
 }
 
-/* Minimal device directory. /dev/null is empty and /dev/zero supplies
- * zero-filled bytes to readers. The zbash layer discards /dev/null writes. */
+/* Minimal device directory. /dev/null is empty, /dev/zero supplies
+ * zero-filled bytes to readers and /dev/ram0 is a writable 64 KiB RAM disk.
+ * The zbash layer discards /dev/null writes. */
 void devfs_init(void)
 {
     struct vfs_node *dev = vfs_add_node(root_node, "dev", ZDT_DIR, NULL, 0, 0);
@@ -125,6 +127,13 @@ void devfs_init(void)
         kprintf("[vfs] warning: cannot create /dev/zero\n");
     } else {
         zero_node->device = VFS_DEVICE_ZERO;
+    }
+    struct vfs_node *ram0 = vfs_add_node(dev, "ram0", ZDT_FILE, NULL, 0, 1);
+    if (ram0 == NULL) {
+        kprintf("[vfs] warning: cannot create /dev/ram0\n");
+    } else {
+        ram0->device = VFS_DEVICE_RAMDISK;
+        ram0->size = RAMDISK_SIZE;
     }
 }
 
@@ -244,6 +253,10 @@ int vfs_truncate_node(struct vfs_node *node)
 {
     if (node == NULL || node->type != ZDT_FILE) return -ZE_INVAL;
     if (!node->writable) return -ZE_ROFS;
+    if (node->device == VFS_DEVICE_RAMDISK) {
+        ramdisk_clear();
+        return 0;
+    }
     if (node->data_owned && node->data != NULL) kfree((void *)node->data);
     node->data = NULL;
     node->size = 0;
@@ -367,6 +380,9 @@ int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf,
         memset(buf, 0, len);
         return (int64_t)len;
     }
+    if (node->device == VFS_DEVICE_RAMDISK) {
+        return ramdisk_read(off, buf, len);
+    }
     if (node->device >= VFS_DEVICE_PROC_UPTIME &&
         node->device <= VFS_DEVICE_PROC_PARTITIONS) {
         char contents[512];
@@ -394,6 +410,9 @@ int64_t vfs_write_node(struct vfs_node *node, uint64_t off, const void *buf,
     if (node == NULL || (buf == NULL && len != 0)) return -ZE_INVAL;
     if (node->type != ZDT_FILE) return -ZE_ISDIR;
     if (!node->writable) return -ZE_ROFS;
+    if (node->device == VFS_DEVICE_RAMDISK) {
+        return ramdisk_write(off, buf, len);
+    }
     if (len == 0) return 0;
     if (off > 1024 * 1024ULL || len > 1024 * 1024ULL - off) return -ZE_NOSPC;
     uint64_t end = off + len;

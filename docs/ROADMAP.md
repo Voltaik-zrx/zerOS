@@ -60,7 +60,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [x] `/tmp` altında yazılabilir ramfs; `O_CREAT`/`O_TRUNC`/append ve ring-3 read/write testleri (dosya başına 1 MiB sınır)
 - [x] IRQ14 ve PCI bus-master DMA tabanlı ATA (PIO yedeği; QEMU `disktest` DMA doğrulamalı)
-- [ ] RAM disk
+- [x] 64 KiB RAM disk (`/dev/ram0`, bayt erişimi, `O_TRUNC` sıfırlama ve sınır testleri; sektör API'si)
+- [ ] Blok aygıt katmanı (ATA + RAM disk) ve yazılabilir disk dosya sistemi
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

@@ -35,6 +35,7 @@ C_SOURCES := \
 	kernel/lib/kprintf.c \
 	kernel/drivers/console.c \
 	kernel/drivers/ata.c \
+	kernel/drivers/ramdisk.c \
 	kernel/mm/pmm.c \
 	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \

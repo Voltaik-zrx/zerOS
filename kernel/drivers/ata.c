@@ -62,11 +62,16 @@
 
 static struct ata_dev drives[ATA_MAX_DRIVES];
 static uint16_t busmaster_base;
+static uint8_t busmaster_dev;
+static uint8_t busmaster_fn;
 static uint64_t dma_buffer_phys;
 static uint64_t dma_prdt_phys;
 static volatile uint32_t dma_irq_seen;
 static volatile uint32_t dma_irq_status;
+static volatile uint32_t dma_in_flight;
 static int dma_enabled;
+
+#define RFLAGS_IF (1ULL << 9)
 
 struct ata_prd { uint32_t address; uint16_t count; uint16_t flags; } __attribute__((packed));
 
@@ -90,11 +95,20 @@ static void pci_write16(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg,
 static void ata_dma_irq(struct regs *regs)
 {
     UNUSED(regs);
-    dma_irq_status = busmaster_base ? inb(busmaster_base + ATA_DMA_BM_STATUS) : 0;
-    if (busmaster_base) outb(busmaster_base + ATA_DMA_BM_STATUS, ATA_DMA_ERROR | ATA_DMA_IRQ);
+    if (busmaster_base == 0) {
+        return;
+    }
+    uint8_t status = inb(busmaster_base + ATA_DMA_BM_STATUS);
+    if (!(status & (ATA_DMA_IRQ | ATA_DMA_ERROR))) {
+        return;
+    }
+    outb(busmaster_base + ATA_DMA_BM_STATUS, ATA_DMA_ERROR | ATA_DMA_IRQ);
     (void)inb(ATA_IO_STATUS);
-    __asm__ volatile("" ::: "memory");
-    dma_irq_seen = 1;
+    if (dma_in_flight) {
+        dma_irq_status = status;
+        __asm__ volatile("" ::: "memory");
+        dma_irq_seen = 1;
+    }
 }
 
 static void ata_find_busmaster(void)
@@ -104,31 +118,38 @@ static void ata_find_busmaster(void)
             uint32_t id = pci_read32(0, dev, fn, 0);
             if ((id & 0xFFFFu) == 0xFFFFu) continue;
             uint32_t class_reg = pci_read32(0, dev, fn, PCI_CLASS_REV);
+            uint8_t prog_if = (uint8_t)(class_reg >> 8);
             if (((class_reg >> 24) & 0xFFu) != 0x01 ||
                 ((class_reg >> 16) & 0xFFu) != 0x01 ||
-                ((class_reg >> 8) & 0x80u) == 0) continue;
+                (prog_if & 0x80u) == 0 || (prog_if & 0x01u) != 0) {
+                continue;       /* need primary-channel legacy mode + BM */
+            }
             uint32_t bar4 = pci_read32(0, dev, fn, PCI_BAR4);
-            if ((bar4 & 1u) == 0 || (bar4 & 0xFFFCu) == 0) continue;
+            if ((bar4 & 0x3u) != 1u || (bar4 & 0xFFFF0000u) != 0 ||
+                (bar4 & 0xFFFCu) == 0) continue;
             uint16_t base = (uint16_t)(bar4 & 0xFFFCu);
+            uint64_t buffer = pmm_alloc_contiguous(1);
+            uint64_t prdt = pmm_alloc_contiguous(1);
+            if (!buffer || !prdt) {
+                if (buffer) pmm_free_page(buffer);
+                if (prdt) pmm_free_page(prdt);
+                return;
+            }
+            memset((void *)(uintptr_t)buffer, 0, PMM_PAGE_SIZE);
+            memset((void *)(uintptr_t)prdt, 0, PMM_PAGE_SIZE);
+            struct ata_prd *entry = (struct ata_prd *)(uintptr_t)prdt;
+            entry->address = (uint32_t)buffer;
+            entry->count = ATA_DMA_SECTOR_BYTES;
+            entry->flags = ATA_PRD_EOT;
             uint32_t command = pci_read32(0, dev, fn, PCI_COMMAND);
             pci_write16(0, dev, fn, PCI_COMMAND,
                         (uint16_t)((command & 0xFFFFu) | PCI_COMMAND_IO |
                                    PCI_BUSMASTER_ENABLE));
-            dma_buffer_phys = pmm_alloc_contiguous(1);
-            dma_prdt_phys = pmm_alloc_contiguous(1);
-            if (!dma_buffer_phys || !dma_prdt_phys) {
-                if (dma_buffer_phys) pmm_free_page(dma_buffer_phys);
-                if (dma_prdt_phys) pmm_free_page(dma_prdt_phys);
-                dma_buffer_phys = dma_prdt_phys = 0;
-                return;
-            }
-            memset((void *)(uintptr_t)dma_buffer_phys, 0, PMM_PAGE_SIZE);
-            memset((void *)(uintptr_t)dma_prdt_phys, 0, PMM_PAGE_SIZE);
-            struct ata_prd *prd = (struct ata_prd *)(uintptr_t)dma_prdt_phys;
-            prd->address = (uint32_t)dma_buffer_phys;
-            prd->count = ATA_DMA_SECTOR_BYTES;
-            prd->flags = ATA_PRD_EOT;
+            dma_buffer_phys = buffer;
+            dma_prdt_phys = prdt;
             busmaster_base = base;
+            busmaster_dev = dev;
+            busmaster_fn = fn;
             kprintf("[ata] PCI IDE bus-master DMA at I/O 0x%x (IRQ14)\n",
                     (uint32_t)busmaster_base);
             return;
@@ -496,10 +517,43 @@ static int ata_rw_check(int drive, uint32_t lba, uint8_t count,
     return 0;
 }
 
+static uint64_t ata_irq_save_cli(void)
+{
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void ata_irq_restore(uint64_t flags)
+{
+    if (flags & RFLAGS_IF) {
+        __asm__ volatile("sti" ::: "memory");
+    } else {
+        __asm__ volatile("cli" ::: "memory");
+    }
+}
+
+static void ata_soft_reset(void)
+{
+    outb(ATA_ALT_STATUS, 0x06); /* SRST + nIEN */
+    for (int i = 0; i < 20; i++) io_wait();
+    outb(ATA_ALT_STATUS, 0x02); /* clear SRST, keep nIEN */
+    for (int i = 0; i < 20; i++) io_wait();
+    uint32_t spins = ATA_SPIN_LIMIT;
+    while (spins-- > 0) {
+        uint8_t st = ata_status();
+        if (st == 0xFF || !(st & ATA_ST_BSY)) {
+            return;
+        }
+    }
+}
+
 static int ata_dma_transfer(uint8_t drive, uint32_t sector, uint8_t command,
                             uint8_t direction)
 {
+    uint64_t flags = ata_irq_save_cli();
     if (ata_wait_idle() != 0) {
+        ata_irq_restore(flags);
         return -1;
     }
     outb(ATA_IO_DRIVE, 0xE0 | (uint8_t)(drive << 4) |
@@ -509,9 +563,11 @@ static int ata_dma_transfer(uint8_t drive, uint32_t sector, uint8_t command,
     outb(ATA_IO_LBA_MID, (uint8_t)(sector >> 8));
     outb(ATA_IO_LBA_HI, (uint8_t)(sector >> 16));
     outl(busmaster_base + ATA_DMA_BM_PRDT, (uint32_t)dma_prdt_phys);
+    outb(busmaster_base + ATA_DMA_BM_CMD, direction);
     outb(busmaster_base + ATA_DMA_BM_STATUS, ATA_DMA_ERROR | ATA_DMA_IRQ);
     dma_irq_seen = 0;
     dma_irq_status = 0;
+    dma_in_flight = 1;
     __asm__ volatile("" ::: "memory");
     outb(ATA_IO_COMMAND, command);
     outb(busmaster_base + ATA_DMA_BM_CMD, direction);
@@ -519,25 +575,26 @@ static int ata_dma_transfer(uint8_t drive, uint32_t sector, uint8_t command,
 
     /* Syscalls run with IF clear (interrupt gate); let IRQ14 through while
      * waiting, then restore the caller's interrupt flag. */
-    uint64_t flags;
-    __asm__ volatile("pushfq; popq %0; sti" : "=r"(flags) : : "memory");
+    __asm__ volatile("sti" ::: "memory");
     uint32_t spins = ATA_SPIN_LIMIT;
     while (!dma_irq_seen && spins-- > 0) {
         __asm__ volatile("pause" ::: "memory");
     }
-    if (!(flags & (1ULL << 9))) {
-        __asm__ volatile("cli" ::: "memory");
-    }
-    __asm__ volatile("" ::: "memory");
-
+    __asm__ volatile("cli" ::: "memory");
+    uint8_t bm_status = inb(busmaster_base + ATA_DMA_BM_STATUS);
+    uint32_t irq_status = dma_irq_status;
+    uint32_t seen = dma_irq_seen;
+    dma_in_flight = 0;
     outb(busmaster_base + ATA_DMA_BM_CMD, direction);
-    if (!dma_irq_seen || (dma_irq_status & ATA_DMA_ERROR) ||
-        (inb(busmaster_base + ATA_DMA_BM_STATUS) &
-         (ATA_DMA_ACTIVE | ATA_DMA_ERROR)) ||
-        ata_wait_idle() != 0) {
-        return -1;
+
+    int ok = seen && (irq_status & ATA_DMA_IRQ) &&
+             !(irq_status & ATA_DMA_ERROR) &&
+             !(bm_status & (ATA_DMA_ACTIVE | ATA_DMA_ERROR));
+    if (ok && ata_wait_idle() != 0) {
+        ok = 0;
     }
-    return 0;
+    ata_irq_restore(flags);
+    return ok ? 0 : -1;
 }
 
 static void ata_dma_fallback(const char *op, uint32_t sector)
@@ -546,8 +603,14 @@ static void ata_dma_fallback(const char *op, uint32_t sector)
     if (busmaster_base != 0) {
         outb(busmaster_base + ATA_DMA_BM_CMD, 0);
         outb(busmaster_base + ATA_DMA_BM_STATUS, ATA_DMA_ERROR | ATA_DMA_IRQ);
+        uint32_t command = pci_read32(0, busmaster_dev, busmaster_fn,
+                                      PCI_COMMAND);
+        pci_write16(0, busmaster_dev, busmaster_fn, PCI_COMMAND,
+                    (uint16_t)((command & 0xFFFFu) &
+                               ~PCI_BUSMASTER_ENABLE));
     }
     pic_mask(14);
+    ata_soft_reset();
     kprintf("[ata] DMA %s failed at LBA %u; using PIO\n", op, sector);
 }
 

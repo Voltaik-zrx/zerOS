@@ -50,6 +50,10 @@ fi
     sleep 0.20
     printf '%s\n' 'set -o pipefail; false | true; echo pipefail-status=$?; set +o pipefail; false | true; echo default-pipe-status=$?'
     sleep 0.20
+    printf '%s\n' 'seq 2 2 6 | tail -n 1; basename /tmp/example.txt; dirname /tmp/example.txt; printf abcdef | head -c 3'
+    sleep 0.20
+    printf '%s\n' "printf 'one\\ntwo\\n' | cat -n"
+    sleep 0.20
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -317,6 +321,11 @@ check_line "zbash: unknown-test-command: command not found"
 check_line "vfs-shared=shared-vfs"
 check_line "pipefail-status=1"
 check_line "default-pipe-status=0"
+check_line "6"
+check_line "example.txt"
+check_line "/tmp"
+check_line "abc"
+check "     1"
 check_line "AA"
 check_line "CC"
 check "src=ok"

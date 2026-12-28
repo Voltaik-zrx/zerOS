@@ -1304,6 +1304,15 @@ int zb_run_builtin(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (strcmp(cmd, "echo") == 0) {
         return b_echo(argc, argv);
     }
+    if (strcmp(cmd, "basename") == 0) {
+        return u_basename_dirname(argc, argv, 0);
+    }
+    if (strcmp(cmd, "dirname") == 0) {
+        return u_basename_dirname(argc, argv, 1);
+    }
+    if (strcmp(cmd, "seq") == 0) {
+        return u_seq(argc, argv);
+    }
     if (strcmp(cmd, "printf") == 0) {
         return b_printf(argc, argv);
     }

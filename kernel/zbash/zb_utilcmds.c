@@ -31,6 +31,85 @@ static void print_escaped_char(char c)
     }
 }
 
+int u_basename_dirname(int argc, char **argv, int want_dirname)
+{
+    if (argc != 2) {
+        console_puterrs(want_dirname ? "dirname: expected one path\n"
+                                    : "basename: expected one path\n");
+        return 1;
+    }
+    const char *path = argv[1];
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;
+    if (!want_dirname) {
+        size_t start = len;
+        while (start > 0 && path[start - 1] != '/') start--;
+        if (len == 1 && path[0] == '/') start = 0;
+        for (size_t i = start; i < len; i++) console_putc(path[i]);
+        console_putc('\n');
+        return 0;
+    }
+    if (len == 0) {
+        console_puts(".\n");
+        return 0;
+    }
+    size_t end = len;
+    while (end > 0 && path[end - 1] != '/') end--;
+    if (end == 0) {
+        console_puts(".\n");
+    } else if (end == 1) {
+        console_puts("/\n");
+    } else {
+        while (end > 1 && path[end - 1] == '/') end--;
+        for (size_t i = 0; i + 1 < end; i++) console_putc(path[i]);
+        console_putc('\n');
+    }
+    return 0;
+}
+
+int u_seq(int argc, char **argv)
+{
+    if (argc < 2 || argc > 4) {
+        console_puterrs("seq: usage: seq [start [step]] end\n");
+        return 1;
+    }
+    int64_t start = 1, step = 1, end;
+    if (argc == 2) {
+        if (!zb_parse_int(argv[1], &end)) goto invalid;
+    } else if (argc == 3) {
+        if (!zb_parse_int(argv[1], &start) || !zb_parse_int(argv[2], &end))
+            goto invalid;
+    } else if (!zb_parse_int(argv[1], &start) ||
+               !zb_parse_int(argv[2], &step) || !zb_parse_int(argv[3], &end)) {
+        goto invalid;
+    }
+    if (step == 0) goto invalid;
+    int emitted = 0;
+    int64_t value = start;
+    const int64_t max_value = (int64_t)(~(uint64_t)0 >> 1);
+    const int64_t min_value = -max_value - 1;
+    while ((step > 0 && value <= end) || (step < 0 && value >= end)) {
+        if (emitted >= 100000) {
+            console_puterrs("seq: output limit exceeded\n");
+            return 1;
+        }
+        struct zb_buf text;
+        zb_buf_init(&text);
+        zb_buf_put_i64(&text, value);
+        console_puts(zb_buf_cstr(&text));
+        zb_buf_free(&text);
+        console_putc('\n');
+        emitted++;
+        if ((step > 0 && value > max_value - step) ||
+            (step < 0 && value < min_value - step)) break;
+        value += step;
+    }
+    return 0;
+invalid:
+    console_puterrs("seq: invalid numeric argument\n");
+    return 1;
+}
+
 /* Locate the effective input for a stream command: either a RAM file given
  * as an argument, or the inherited pipeline input. */
 struct stream {
@@ -94,11 +173,24 @@ static int stream_stdin(struct zb_ctx *ctx, struct stream *st)
 
 static int u_cat(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 {
-    if (argc == 1) {
+    int numbered = argc > 1 && strcmp(argv[1], "-n") == 0;
+    int first = numbered ? 2 : 1;
+    uint64_t line = 1;
+    int line_start = 1;
+    if (first == argc) {
         struct stream st;
         stream_stdin(ctx, &st);
         for (size_t i = 0; i < st.len; i++) {
+            if (numbered && line_start) {
+                uint64_t n = line++;
+                int digits = 1;
+                for (uint64_t x = n; x >= 10; x /= 10) digits++;
+                while (digits++ < 6) console_putc(' ');
+                out_u64(n, 10, 0);
+                console_putc('\t');
+            }
             console_putc(st.data[i]);
+            line_start = st.data[i] == '\n';
         }
         if (ctx != NULL) {
             ctx->in_pos = ctx->in_len;
@@ -107,14 +199,23 @@ static int u_cat(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         return 0;
     }
     int status = 0;
-    for (int i = 1; i < argc; i++) {
+    for (int i = first; i < argc; i++) {
         struct stream st;
         if (stream_from_arg(sh, argv[i], &st) != 0) {
             status = 1;
             continue;
         }
         for (size_t j = 0; j < st.len; j++) {
+            if (numbered && line_start) {
+                uint64_t n = line++;
+                int digits = 1;
+                for (uint64_t x = n; x >= 10; x /= 10) digits++;
+                while (digits++ < 6) console_putc(' ');
+                out_u64(n, 10, 0);
+                console_putc('\t');
+            }
             console_putc(st.data[j]);
+            line_start = st.data[j] == '\n';
         }
         stream_release(&st);
     }
@@ -627,14 +728,19 @@ static int u_grep(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 {
     int n = 10;
+    size_t byte_count = 0;
+    int by_bytes = 0;
     int i = 1;
-    if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+    if (i < argc && (strcmp(argv[i], "-n") == 0 ||
+                     strcmp(argv[i], "-c") == 0) && i + 1 < argc) {
         int64_t v;
         if (!zb_parse_int(argv[i + 1], &v) || v < 0) {
-            console_puterrs("zbash: head: invalid line count\n");
+            console_puterrs("zbash: head: invalid count\n");
             return 1;
         }
-        n = (int)v;
+        by_bytes = strcmp(argv[i], "-c") == 0;
+        if (by_bytes) byte_count = (size_t)v;
+        else n = (int)v;
         i += 2;
     }
 
@@ -647,6 +753,13 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         stream_stdin(ctx, &st);
     }
 
+    if (by_bytes) {
+        size_t emit = byte_count < st.len ? byte_count : st.len;
+        for (size_t k = 0; k < emit; k++) console_putc(st.data[k]);
+        if (ctx != NULL && i >= argc) ctx->in_pos = ctx->in_len;
+        stream_release(&st);
+        return 0;
+    }
     int lines = 0;
     size_t k = 0;
     while (k < st.len && lines < n) {

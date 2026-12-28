@@ -351,5 +351,7 @@ const char *zb_flow_name(int flow);
 
 /* Returns -1 when argv[0] is not a builtin. */
 int zb_run_builtin(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv);
+int u_basename_dirname(int argc, char **argv, int want_dirname);
+int u_seq(int argc, char **argv);
 
 #endif

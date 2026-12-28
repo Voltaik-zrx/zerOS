@@ -14,6 +14,24 @@ enum vfs_device {
     VFS_DEVICE_RAMDISK,
 };
 
+struct vfs_node;
+struct vfs_fs_mount;
+
+struct vfs_fs_ops {
+    /* Create a file in a mounted directory (NULL on error). */
+    struct vfs_node *(*create)(struct vfs_node *dir, const char *name);
+    /* Write file bytes; applies filesystem persistence rules. */
+    int64_t (*write)(struct vfs_node *node, uint64_t off, const void *buf,
+                     size_t len);
+    /* Truncate an existing file to zero bytes. */
+    int (*truncate)(struct vfs_node *node);
+};
+
+struct vfs_fs_mount {
+    const struct vfs_fs_ops *ops;
+    void *state;
+};
+
 struct vfs_node {
     char name[ZEROS_NAME_MAX];
     uint32_t type;              /* ZDT_DIR / ZDT_FILE */
@@ -23,6 +41,8 @@ struct vfs_node {
     uint64_t size;
     uint64_t capacity;
     uint32_t data_owned;
+    struct vfs_fs_mount *mount; /* owning filesystem, if any */
+    uint32_t fs_index;          /* filesystem-private node handle */
     struct vfs_node *parent;
     struct vfs_node *children;
     struct vfs_node *next;
@@ -39,6 +59,13 @@ int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
                       const char *mountpoint);
 int zerofs_mount_partition(int drive, int partition, const char *mountpoint);
 int zerofs_mount_first_partition(const char *mountpoint);
+int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
+                     const char *mountpoint);
+int vfs_mount_partition(int drive, int partition, const char *mountpoint);
+int vfs_mount_check(const char *mountpoint);
+int vfs_mount_register(const char *mountpoint);
+struct vfs_node *vfs_ensure_mount_dir(const char *mountpoint,
+                                      struct vfs_node **created);
 struct vfs_node *vfs_root(void);
 struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
                               uint32_t type, const uint8_t *data,

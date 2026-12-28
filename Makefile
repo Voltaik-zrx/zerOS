@@ -41,7 +41,9 @@ C_SOURCES := \
 	kernel/mm/vmm.c \
 	kernel/mm/kheap.c \
 	kernel/fs/vfs.c \
+	kernel/fs/fsmount.c \
 	kernel/fs/zerofs.c \
+	kernel/fs/zrwfs.c \
 	kernel/fs/file.c \
 	kernel/fs/pipe.c \
 	kernel/proc/proc.c \

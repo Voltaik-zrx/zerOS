@@ -346,6 +346,47 @@ int main(void)
     }
     puts("init: GPT partition and CRC validation ok\n");
 
+    /* Writable ZRWFS partition: create, append, capacity, truncate, remount. */
+    if (mount(0, 3, "/rwfs") != 0) {
+        fail("mount ZRWFS partition");
+    }
+    fd = open("/rwfs/hello.txt", ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+    if (fd < 0 || write(fd, "persist-data", 12) != 12) {
+        fail("create/write ZRWFS file");
+    }
+    close(fd);
+    fd = open("/rwfs/hello.txt", ZO_WRONLY | ZO_APPEND);
+    if (fd < 0 || write(fd, "-more", 5) != 5) {
+        fail("append ZRWFS file");
+    }
+    close(fd);
+    fd = open("/rwfs/hello.txt", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, 32) != 17 ||
+        memcmp(buf, "persist-data-more", 17) != 0) {
+        fail("read ZRWFS file");
+    }
+    close(fd);
+    fd = open("/rwfs/hello.txt", ZO_WRONLY);
+    if (fd < 0 || lseek(fd, 3583, ZSEEK_SET) != 3583 ||
+        write(fd, "ab", 2) != -ZE_NOSPC) {
+        fail("ZRWFS capacity bound");
+    }
+    close(fd);
+    fd = open("/rwfs/hello.txt", ZO_RDWR | ZO_TRUNC);
+    if (fd < 0 || write(fd, "xyz", 3) != 3) {
+        fail("truncate/rewrite ZRWFS file");
+    }
+    close(fd);
+    if (mount(0, 3, "/rwfs2") != 0) {
+        fail("remount ZRWFS partition");
+    }
+    fd = open("/rwfs2/hello.txt", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, 8) != 3 || memcmp(buf, "xyz", 3) != 0) {
+        fail("remount persistence");
+    }
+    close(fd);
+    puts("init: writable ZRWFS disk filesystem ok\n");
+
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);
     if (fd < 0) {

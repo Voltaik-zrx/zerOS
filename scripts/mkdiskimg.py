@@ -2,9 +2,10 @@
 """Wrap a Zerofs image into a raw disk image with an MBR partition table.
 
 Layout (512-byte sectors):
-  sector 0: MBR with two type-0x83 entries
+  sector 0: MBR with three type-0x83 entries (partition 3 is ZRWFS)
   sector 1..127 and 128..254: independent copies of the Zerofs image
   sector 255: reserved for the ATA write/read self-test
+  sector 256..382: empty writable ZRWFS partition
 """
 import struct
 import sys
@@ -13,8 +14,9 @@ import zlib
 from pathlib import Path
 
 SECTOR = 512
-TOTAL_SECTORS = 256  # 128 KiB disk
+TOTAL_SECTORS = 384  # 192 KiB disk
 PARTITION_SECTORS = 127
+RWFS_START = 256
 
 
 def main() -> None:
@@ -68,12 +70,23 @@ def main() -> None:
             struct.pack_into("<II", part, 8, start_lba, PARTITION_SECTORS)
             entry_off = 0x1BE + index * 16
             buf[entry_off:entry_off + 16] = part
+        rw_part = bytearray(16)
+        rw_part[4] = 0x83
+        rw_part[5:8] = b"\xff\xff\xff"
+        struct.pack_into("<II", rw_part, 8, RWFS_START, PARTITION_SECTORS)
+        buf[0x1BE + 2 * 16:0x1BE + 3 * 16] = rw_part
         buf[510:512] = b"\x55\xAA"
         buf[SECTOR:SECTOR + len(img)] = img
         second_off = 128 * SECTOR
         buf[second_off:second_off + len(img)] = img
+        rw_sb = bytearray(SECTOR)
+        struct.pack_into("<8sIIIIIIII", rw_sb, 0, b"ZRWFS1\0\0", 1, SECTOR,
+                         PARTITION_SECTORS, 16, 7, 3, 1, 2)
+        rw_off = RWFS_START * SECTOR
+        buf[rw_off:rw_off + SECTOR] = rw_sb
         layout = (f"MBR partitions 1 start=1 len={PARTITION_SECTORS}, "
-                  f"2 start=128 len={PARTITION_SECTORS}")
+                  f"2 start=128 len={PARTITION_SECTORS}, "
+                  f"3 start={RWFS_START} len={PARTITION_SECTORS} (ZRWFS)")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(buf)

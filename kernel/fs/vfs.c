@@ -19,6 +19,10 @@
 
 static struct vfs_node *root_node;
 
+#define MOUNT_MAX 16
+static char mounted_paths[MOUNT_MAX][ZEROS_PATH_MAX];
+static uint32_t mounted_path_count;
+
 static size_t append_text(char *dst, size_t cap, size_t pos, const char *src)
 {
     while (*src != '\0' && pos + 1 < cap) dst[pos++] = *src++;
@@ -215,6 +219,8 @@ static struct vfs_node *vfs_add_node_impl(struct vfs_node *dir,
     node->size = (type == ZDT_FILE) ? size : 0;
     node->capacity = (type == ZDT_FILE) ? size : 0;
     node->data_owned = 0;
+    node->mount = NULL;
+    node->fs_index = 0;
     node->parent = dir;
     node->children = NULL;
     node->next = NULL;
@@ -245,7 +251,12 @@ struct vfs_node *vfs_add_node(struct vfs_node *dir, const char *name,
 
 struct vfs_node *vfs_create_file(struct vfs_node *parent, const char *name)
 {
-    if (parent == NULL || parent->type != ZDT_DIR || !parent->writable) return NULL;
+    if (parent == NULL || parent->type != ZDT_DIR) return NULL;
+    if (parent->mount != NULL && parent->mount->ops != NULL &&
+        parent->mount->ops->create != NULL) {
+        return parent->mount->ops->create(parent, name);
+    }
+    if (!parent->writable) return NULL;
     return vfs_add_node(parent, name, ZDT_FILE, NULL, 0, 1);
 }
 
@@ -253,6 +264,10 @@ int vfs_truncate_node(struct vfs_node *node)
 {
     if (node == NULL || node->type != ZDT_FILE) return -ZE_INVAL;
     if (!node->writable) return -ZE_ROFS;
+    if (node->mount != NULL && node->mount->ops != NULL &&
+        node->mount->ops->truncate != NULL) {
+        return node->mount->ops->truncate(node);
+    }
     if (node->device == VFS_DEVICE_RAMDISK) {
         ramdisk_clear();
         return 0;
@@ -263,6 +278,99 @@ int vfs_truncate_node(struct vfs_node *node)
     node->capacity = 0;
     node->data_owned = 0;
     return 0;
+}
+
+int vfs_mount_check(const char *mountpoint)
+{
+    if (mountpoint == NULL || mountpoint[0] != '/') {
+        return -ZE_INVAL;
+    }
+    if (strlen(mountpoint) >= ZEROS_PATH_MAX) {
+        return -ZE_NAMETOOLONG;
+    }
+    if (mounted_path_count >= MOUNT_MAX) {
+        return -ZE_NOSPC;
+    }
+    for (uint32_t i = 0; i < mounted_path_count; i++) {
+        if (strcmp(mounted_paths[i], mountpoint) == 0) {
+            return -ZE_EXIST;
+        }
+    }
+    struct vfs_node *existing = NULL;
+    if (vfs_lookup(vfs_root(), mountpoint, &existing) == 0) {
+        return -ZE_EXIST;
+    }
+    return 0;
+}
+
+int vfs_mount_register(const char *mountpoint)
+{
+    if (mountpoint == NULL || mountpoint[0] != '/') {
+        return -ZE_INVAL;
+    }
+    if (strlen(mountpoint) >= ZEROS_PATH_MAX) {
+        return -ZE_NAMETOOLONG;
+    }
+    if (mounted_path_count >= MOUNT_MAX) {
+        return -ZE_NOSPC;
+    }
+    for (uint32_t i = 0; i < mounted_path_count; i++) {
+        if (strcmp(mounted_paths[i], mountpoint) == 0) {
+            return -ZE_EXIST;
+        }
+    }
+    strcpy(mounted_paths[mounted_path_count++], mountpoint);
+    return 0;
+}
+
+static struct vfs_node *mount_find_child(struct vfs_node *dir,
+                                         const char *name)
+{
+    for (struct vfs_node *c = dir->children; c != NULL; c = c->next) {
+        if (strcmp(c->name, name) == 0) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+struct vfs_node *vfs_ensure_mount_dir(const char *mountpoint,
+                                      struct vfs_node **created)
+{
+    if (mountpoint == NULL || mountpoint[0] != '/' || created == NULL) {
+        return NULL;
+    }
+    struct vfs_node *dir = vfs_root();
+    const char *p = mountpoint;
+    while (*p != '\0') {
+        while (*p == '/') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *start = p;
+        while (*p != '\0' && *p != '/') {
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        if (len == 0 || len >= ZEROS_NAME_MAX) {
+            return NULL;
+        }
+        char comp[ZEROS_NAME_MAX];
+        memcpy(comp, start, len);
+        comp[len] = '\0';
+        struct vfs_node *child = mount_find_child(dir, comp);
+        if (child == NULL) {
+            child = vfs_add_node_tracked(dir, comp, ZDT_DIR, NULL, 0, 0,
+                                         created);
+        }
+        if (child == NULL || child->type != ZDT_DIR) {
+            return NULL;
+        }
+        dir = child;
+    }
+    return (dir == vfs_root()) ? NULL : dir;
 }
 
 struct vfs_node *vfs_add_node_tracked(struct vfs_node *dir, const char *name,
@@ -410,6 +518,10 @@ int64_t vfs_write_node(struct vfs_node *node, uint64_t off, const void *buf,
     if (node == NULL || (buf == NULL && len != 0)) return -ZE_INVAL;
     if (node->type != ZDT_FILE) return -ZE_ISDIR;
     if (!node->writable) return -ZE_ROFS;
+    if (node->mount != NULL && node->mount->ops != NULL &&
+        node->mount->ops->write != NULL) {
+        return node->mount->ops->write(node, off, buf, len);
+    }
     if (node->device == VFS_DEVICE_RAMDISK) {
         return ramdisk_write(off, buf, len);
     }

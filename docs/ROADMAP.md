@@ -62,7 +62,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] IRQ14 ve PCI bus-master DMA tabanlı ATA (PIO yedeği; QEMU `disktest` DMA doğrulamalı)
 - [x] 64 KiB RAM disk (`/dev/ram0`, bayt erişimi, `O_TRUNC` sıfırlama ve sınır testleri; sektör API'si)
 - [x] Blok aygıt katmanı (`ram0`, `ata0`, `ata1`; sınır denetimli 512 baytlık sektör G/Ç, RAM disk öz testi; Zerofs disk mount'u bu katmandan okur)
-- [ ] Yazılabilir disk dosya sistemi
+- [x] Yazılabilir disk dosya sistemi (ZRWFS1: 512 baytlık sektörler, süperblok + 16 girişlik tablo + dosya başına 7 sektörlük sabit yuva; `mount` sihre göre Zerofs/ZRWFS seçer, `O_CREAT`/`O_TRUNC`/append/yazma disk sektörlerine geri yazar; ring-3 mount, kapasite ve yeniden mount kalıcılık testleri)
+- [ ] Dosya sistemi sertleştirme: `unlink`/`rename`, alt dizinler, atomik metadata güncellemesi ve bölüm başına tek yazılabilir mount denetimi
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

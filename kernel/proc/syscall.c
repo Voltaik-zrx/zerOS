@@ -765,7 +765,7 @@ void syscall_dispatch(struct regs *r)
         } else if (copy_user_string(mountpoint, a3, sizeof(mountpoint)) != 0) {
             ret = -ZE_FAULT;
         } else {
-            ret = zerofs_mount_partition((int)a1, (int)a2, mountpoint);
+            ret = vfs_mount_partition((int)a1, (int)a2, mountpoint);
         }
         break;
     }

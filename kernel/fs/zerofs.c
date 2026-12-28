@@ -26,20 +26,6 @@
 #include <zeros/syscall.h>
 
 #define DISK_MOUNT_MAX_SECTORS 128
-#define MOUNT_MAX 16
-
-static char mounted_paths[MOUNT_MAX][ZEROS_PATH_MAX];
-static uint32_t mounted_path_count;
-
-static int mountpoint_in_use(const char *mountpoint)
-{
-    for (uint32_t i = 0; i < mounted_path_count; i++) {
-        if (strcmp(mounted_paths[i], mountpoint) == 0) {
-            return 1;
-        }
-    }
-    return 0;
-}
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -55,49 +41,6 @@ static struct vfs_node *find_child(struct vfs_node *dir, const char *name)
         }
     }
     return NULL;
-}
-
-/* Create (or return) the directory `name` under `dir`. */
-static struct vfs_node *ensure_dir(struct vfs_node *dir, const char *name,
-                                   struct vfs_node **created)
-{
-    struct vfs_node *child = find_child(dir, name);
-    if (child != NULL) {
-        return (child->type == ZDT_DIR) ? child : NULL;
-    }
-    return vfs_add_node_tracked(dir, name, ZDT_DIR, NULL, 0, 0, created);
-}
-
-/* Resolve or create a slash-separated mountpoint path under the root. */
-static struct vfs_node *ensure_mount_dir(const char *mountpoint,
-                                         struct vfs_node **created)
-{
-    struct vfs_node *dir = vfs_root();
-    const char *p = mountpoint;
-    while (*p != '\0') {
-        while (*p == '/') {
-            p++;
-        }
-        if (*p == '\0') {
-            break;
-        }
-        const char *start = p;
-        while (*p != '\0' && *p != '/') {
-            p++;
-        }
-        size_t len = (size_t)(p - start);
-        if (len == 0 || len >= ZEROS_NAME_MAX) {
-            return NULL;
-        }
-        char comp[ZEROS_NAME_MAX];
-        memcpy(comp, start, len);
-        comp[len] = '\0';
-        dir = ensure_dir(dir, comp, created);
-        if (dir == NULL) {
-            return NULL;
-        }
-    }
-    return (dir == vfs_root()) ? NULL : dir;
 }
 
 /* Add one image entry path relative to `base` (mount init uses the
@@ -250,7 +193,7 @@ int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint)
     }
 
     struct vfs_node *created = NULL;
-    struct vfs_node *base = ensure_mount_dir(mountpoint, &created);
+    struct vfs_node *base = vfs_ensure_mount_dir(mountpoint, &created);
     if (base == NULL) {
         vfs_rollback_nodes(created);
         return -ZE_INVAL;
@@ -307,21 +250,12 @@ invalid_image:
 int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
                       const char *mountpoint)
 {
-    if (part_sectors == 0 || mountpoint == NULL || mountpoint[0] != '/') {
+    if (part_sectors == 0) {
         return -ZE_INVAL;
     }
-    if (mountpoint_in_use(mountpoint)) {
-        return -ZE_EXIST;
-    }
-    if (mounted_path_count >= MOUNT_MAX) {
-        return -ZE_NOSPC;
-    }
-    if (strlen(mountpoint) >= ZEROS_PATH_MAX) {
-        return -ZE_NAMETOOLONG;
-    }
-    struct vfs_node *existing = NULL;
-    if (vfs_lookup(vfs_root(), mountpoint, &existing) == 0) {
-        return -ZE_EXIST;
+    int check = vfs_mount_check(mountpoint);
+    if (check != 0) {
+        return check;
     }
     if (part_sectors > DISK_MOUNT_MAX_SECTORS) {
         part_sectors = DISK_MOUNT_MAX_SECTORS;   /* 64 KiB is plenty for now */
@@ -348,28 +282,17 @@ int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
     if (rc != 0) {
         kfree(buf);
     } else {
-        strcpy(mounted_paths[mounted_path_count++], mountpoint);
+        int reg = vfs_mount_register(mountpoint);
+        if (reg != 0) {
+            rc = reg;
+        }
     }
     return rc;
 }
 
 int zerofs_mount_partition(int drive, int partition, const char *mountpoint)
 {
-    if (drive < 0 || drive >= ATA_MAX_DRIVES || partition < 1 ||
-        partition > ATA_MAX_PARTITIONS ||
-        mountpoint == NULL) {
-        return -ZE_INVAL;
-    }
-    uint32_t lba = 0;
-    uint32_t sectors = 0;
-    uint8_t type = 0;
-    if (ata_get_partition(drive, partition - 1, &lba, &sectors, &type) != 0) {
-        return -ZE_NOENT;
-    }
-    if (type == 0x05 || type == 0x0F || type == 0xEE) {
-        return -ZE_INVAL;
-    }
-    return zerofs_mount_disk(drive, lba, sectors, mountpoint);
+    return vfs_mount_partition(drive, partition, mountpoint);
 }
 
 /* Scan the MBR of the first present ATA disk and mount the first Linux-type

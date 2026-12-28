@@ -17,7 +17,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - Değişkenler, tırnak/genişletme, aritmetik `$(( ))`, komut ikamesi `$( )`, konum parametreleri
 - `if/elif/else`, `for`, `while`, `until`, fonksiyonlar, `local`, akış denetimi
 - `&&`/`||`/`!`, gruplar, alt kabuklar, ardışık yakalamalı borular, RAM dosyası yönlendirmeleri
-- Dil yerleşikleri + `cat`/`wc`/`tr`/`grep`/`head`; mevcut çekirdek komutları geri çağrıyla korunur
+- Dil yerleşikleri + `cat`/`tee`/`wc`/`tr`/`grep`/`head`/`tail`/`sort`/`uniq`; dinamik VFS aygıtları stream araçlarına açık; mevcut çekirdek komutları geri çağrıyla korunur
 - Çok satırlı devam istemi, Ctrl+C iptali, `scripts/test-bash.sh` ve `make test` kapsamı
 - Sonraki adım: M2/M3 ile süreç, dosya tanımlayıcı ve VFS geldiğinde bu dil çekirdeğini kullanıcı alanına taşımak (harici komutlar, gerçek dosyalar, iş kontrolü)
 

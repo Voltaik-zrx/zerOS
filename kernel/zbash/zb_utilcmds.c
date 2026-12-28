@@ -122,6 +122,59 @@ static int u_cat(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* tee                                                                */
+/* ------------------------------------------------------------------ */
+
+static int u_tee(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
+{
+    int append = 0;
+    int first_file = 1;
+    if (first_file < argc && strcmp(argv[first_file], "-a") == 0) {
+        append = 1;
+        first_file++;
+    }
+    if (first_file < argc && argv[first_file][0] == '-') {
+        console_puts("zbash: tee: unsupported option: ");
+        console_puts(argv[first_file]);
+        console_putc('\n');
+        return 1;
+    }
+
+    struct zb_ramfile *files[16];
+    int nfiles = 0;
+    int status = 0;
+    for (int i = first_file; i < argc; i++) {
+        if (nfiles >= (int)ARRAY_SIZE(files)) {
+            console_puts("zbash: tee: too many output files\n");
+            status = 1;
+            break;
+        }
+        struct zb_ramfile *file = NULL;
+        int rc = zb_file_open(sh, argv[i], !append, &file);
+        if (rc != ZB_FS_OK || file == NULL) {
+            console_puts("zbash: tee: cannot open '");
+            console_puts(argv[i]);
+            console_puts("' for writing\n");
+            status = 1;
+            continue;
+        }
+        files[nfiles++] = file;
+    }
+
+    struct stream input;
+    stream_stdin(ctx, &input);
+    for (size_t i = 0; i < input.len; i++) {
+        char c = input.data[i];
+        console_putc(c);
+        for (int f = 0; f < nfiles; f++) {
+            if (zb_file_putc(files[f], c) != 0) status = 1;
+        }
+    }
+    if (ctx != NULL) ctx->in_pos = ctx->in_len;
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
 /* wc                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1293,6 +1346,9 @@ int zb_run_util(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     const char *cmd = argv[0];
     if (strcmp(cmd, "cat") == 0) {
         return u_cat(sh, ctx, argc, argv);
+    }
+    if (strcmp(cmd, "tee") == 0) {
+        return u_tee(sh, ctx, argc, argv);
     }
     if (strcmp(cmd, "ls") == 0) {
         return u_ls(sh, ctx, argc, argv);

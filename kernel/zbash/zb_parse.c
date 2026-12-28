@@ -634,8 +634,26 @@ static int lex_consume_heredocs(struct lexer *lx)
             active_newline = nlpos;
             body_cursor = nlpos + 1;
         }
+        /* Delimiter tokens keep their raw source quoting; the closing line
+         * and body boundary use the quote-removed word (e.g. "EOF" -> EOF). */
+        char delim_buf[ZEROS_NAME_MAX * 4];
+        size_t delim_len = 0;
+        for (const char *q = delimiter->text; *q != '\0'; q++) {
+            char c = *q;
+            if (c == '\'' || c == '"') {
+                continue;
+            }
+            if (c == '\\' && q[1] != '\0') {
+                q++;
+                c = *q;
+            }
+            if (delim_len + 1 >= sizeof(delim_buf)) {
+                break;
+            }
+            delim_buf[delim_len++] = c;
+        }
+        delim_buf[delim_len] = '\0';
         size_t body_start = body_cursor;
-        size_t delim_len = strlen(delimiter->text);
         size_t line = body_cursor;
         size_t body_end = (size_t)-1;
         size_t after_delim = 0;
@@ -645,7 +663,7 @@ static int lex_consume_heredocs(struct lexer *lx)
             size_t cmp_end = end;
             if (cmp_end > line && lx->src[cmp_end - 1] == '\r') cmp_end--;
             if (cmp_end - line == delim_len &&
-                memcmp(lx->src + line, delimiter->text, delim_len) == 0) {
+                memcmp(lx->src + line, delim_buf, delim_len) == 0) {
                 body_end = line;
                 after_delim = end < lx->len ? end + 1 : end;
                 break;

@@ -60,7 +60,6 @@ int u_basename_dirname(int argc, char **argv, int want_dirname)
     } else if (end == 1) {
         console_puts("/\n");
     } else {
-        while (end > 1 && path[end - 1] == '/') end--;
         for (size_t i = 0; i + 1 < end; i++) console_putc(path[i]);
         console_putc('\n');
     }
@@ -756,6 +755,7 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (by_bytes) {
         size_t emit = byte_count < st.len ? byte_count : st.len;
         for (size_t k = 0; k < emit; k++) console_putc(st.data[k]);
+        if (emit > 0 && st.data[emit - 1] != '\n') console_putc('\n');
         if (ctx != NULL && i >= argc) ctx->in_pos = ctx->in_len;
         stream_release(&st);
         return 0;

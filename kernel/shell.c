@@ -212,6 +212,7 @@ static void cmd_help(void)
     kprintf("  uptime          time since boot (PIT ticks)\n");
     kprintf("  clear           clear VGA text screen\n");
     kprintf("  version         kernel version and build stamp\n");
+    kprintf("  zfech           compact system summary with ASCII logo\n");
     kprintf("  reboot          reboot the machine\n");
     kprintf("  halt            stop the CPU\n");
     kprintf("\n");
@@ -710,6 +711,33 @@ static void cmd_version(void)
     kprintf("built %s %s\n", __DATE__, __TIME__);
 }
 
+static void cmd_zfech(void)
+{
+    struct pmm_stats ps = pmm_get_stats();
+    struct kheap_stats hs = kheap_get_stats();
+    uint32_t ticks = timer_ticks();
+
+    console_set_color(0x0A);
+    kprintf("    ZZZZZZZ\n");
+    kprintf("         ZZ\n");
+    kprintf("        ZZ\n");
+    kprintf("       ZZ\n");
+    kprintf("      ZZ\n");
+    kprintf("     ZZ\n");
+    kprintf("    ZZZZZZZ\n");
+    console_set_color(0x07);
+
+    kprintf("  ZerOS     %s\n", ZEROS_VERSION);
+    kprintf("  Kernel    Zerox %s\n", ZEROX_VERSION);
+    kprintf("  Arch      x86_64\n");
+    kprintf("  Uptime    %lu.%02lu s\n",
+            (uint64_t)(ticks / TIMER_HZ),
+            (uint64_t)((ticks % TIMER_HZ) * 100u / TIMER_HZ));
+    kprintf("  Memory    %lu KiB free\n",
+            ((uint64_t)ps.free_pages * PMM_PAGE_SIZE) >> 10);
+    kprintf("  Heap      %lu KiB free\n", hs.free_bytes >> 10);
+}
+
 static void cmd_disk(void)
 {
     int found = 0;
@@ -869,6 +897,10 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "version") == 0) {
         cmd_version();
+        return 0;
+    }
+    if (strcmp(cmd, "zfech") == 0) {
+        cmd_zfech();
         return 0;
     }
     if (strcmp(cmd, "reboot") == 0) {
@@ -1276,7 +1308,7 @@ static const char *const g_completion_commands[] = {
     "touch", "cp", "mv", "cat", "ls", "wc", "tr", "grep", "head", "tail", "sort", "uniq",
     "help", "info", "mem",
     "memtest", "vmmtest", "zerofstest", "proctest", "disk", "disktest", "init", "sh", "run", "ps",
-    "uptime", "clear", "version", "reboot", "halt", NULL
+    "uptime", "clear", "version", "zfech", "reboot", "halt", NULL
 };
 
 static int at_command_position(size_t ws)

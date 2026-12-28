@@ -69,7 +69,7 @@
 
 ### Çekirdek komutları
 
-Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısına düşer: `help`, `info`, `mem`, `memtest`, `uptime`, `clear`, `version`, `reboot`, `halt`. Boru/redirections içinde çıktıları yakalanabilir; girdi okumazlar.
+Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısına düşer: `help`, `info`, `mem`, `memtest`, `uptime`, `clear`, `version`, `zfech`, `reboot`, `halt`. `zfech` kısa ZerOS/kernel/mimari/bellek/uptime özeti ile ASCII Z logosu gösterir; VGA logosu yeşildir. Boru/redirections içinde çıktıları yakalanabilir; girdi okumazlar.
 
 ### Etkileşimli kabuk
 

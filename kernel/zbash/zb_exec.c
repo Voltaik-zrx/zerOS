@@ -65,6 +65,8 @@ struct zbash *zbash_create(void)
     sh->cwd[1] = '\0';
     (void)zb_var_set(sh, "PWD", "/");
     (void)zb_var_set(sh, "HOME", "/");
+    (void)zb_var_set(sh, "PATH", "/bin:/usr/bin");
+    (void)zb_var_set(sh, "REPLY", "");
     return sh;
 }
 
@@ -235,6 +237,7 @@ struct zb_subshell {
     int flow_level;
     int flow_status;
     int last_status;
+    int pipefail;
     int last_subst_status;
 };
 
@@ -260,6 +263,7 @@ static int subshell_begin(struct zbash *sh, struct zb_subshell *sv)
     sv->flow_level = sh->flow_level;
     sv->flow_status = sh->flow_status;
     sv->last_status = sh->last_status;
+    sv->pipefail = sh->pipefail;
     sv->last_subst_status = sh->last_subst_status;
 
     sh->vars = cv;
@@ -303,6 +307,7 @@ static int subshell_end(struct zbash *sh, struct zb_subshell *sv)
     sh->flow_status = sv->flow_status;
     sh->last_status = sv->last_status;
     sh->last_subst_status = sv->last_subst_status;
+    sh->pipefail = sv->pipefail;
     return st & 0xff;
 }
 
@@ -676,6 +681,7 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
     char *prev = NULL;
     size_t prev_len = 0;
     int last_status = 0;
+    int pipe_status = 0;
 
     for (int i = 0; i < ncmds; i++) {
         struct zb_ctx stage = *ctx;
@@ -697,10 +703,12 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
             struct zb_capture cap;
             zb_capture_begin(&cap);
             (void)exec_node(sh, &stage, cmds[i]);
+            int command_status = sh->last_status;
             size_t out_len = 0;
             int oom = 0;
             char *out = zb_capture_end(&cap, &out_len, &oom);
             last_status = subshell_end(sh, &sv);
+            if (command_status != 0) pipe_status = command_status;
             if (oom || out == NULL) {
                 cmd_error(NULL, "out of memory");
                 if (out != NULL) {
@@ -718,7 +726,9 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
             prev_len = out_len;
         } else {
             (void)exec_node(sh, &stage, cmds[i]);
+            int command_status = sh->last_status;
             last_status = subshell_end(sh, &sv);
+            if (command_status != 0) pipe_status = command_status;
             if (prev != NULL) {
                 kfree(prev);
                 prev = NULL;
@@ -728,6 +738,7 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
     if (prev != NULL) {
         kfree(prev);
     }
+    if (sh->pipefail && pipe_status != 0) last_status = pipe_status;
     if (negate) {
         last_status = (last_status == 0) ? 1 : 0;
     }

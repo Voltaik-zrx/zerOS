@@ -150,6 +150,7 @@ struct zbash {
     struct zb_frame *frame;
     struct zb_pos pos;
     int last_status;
+    int pipefail;
     int flow;
     int flow_level;
     int flow_status;

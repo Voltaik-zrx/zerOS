@@ -48,6 +48,8 @@ fi
     sleep 0.20
     printf '%s\n' "printf 'shared-vfs' > /tmp/zbash-vfs-share; echo vfs-shared=\$(cat /tmp/zbash-vfs-share)"
     sleep 0.20
+    printf '%s\n' 'set -o pipefail; false | true; echo pipefail-status=$?; set +o pipefail; false | true; echo default-pipe-status=$?'
+    sleep 0.20
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -313,6 +315,8 @@ check_line "merged-file=merged"
 check_line "snapshot-bytes=0"
 check_line "zbash: unknown-test-command: command not found"
 check_line "vfs-shared=shared-vfs"
+check_line "pipefail-status=1"
+check_line "default-pipe-status=0"
 check_line "AA"
 check_line "CC"
 check "src=ok"

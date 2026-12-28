@@ -492,6 +492,17 @@ static int b_set(struct zbash *sh, int argc, char **argv)
         }
         return 0;
     }
+    if ((strcmp(argv[1], "-o") == 0 || strcmp(argv[1], "+o") == 0) &&
+        argc == 3 && strcmp(argv[2], "pipefail") == 0) {
+        sh->pipefail = argv[1][0] == '-';
+        return 0;
+    }
+    if ((strcmp(argv[1], "-o") == 0 || strcmp(argv[1], "+o") == 0) &&
+        argc == 2) {
+        console_puts("pipefail ");
+        console_puts(sh->pipefail ? "on\n" : "off\n");
+        return 0;
+    }
     console_puterrs("bash: set: unsupported option: ");
     console_puterrs(argv[1]);
     console_puterrc('\n');

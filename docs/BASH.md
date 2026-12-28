@@ -55,6 +55,7 @@
 - `printf biçim [arg...]` — `%s %c %d %i %u %o %x %X %b %%`, `- + boşluk 0` bayrakları ve genişlik; biçim argümanlar bitince yinelenir. Hassasiyet/uzunluk belirteçleri dikkate alınmaz.
 - `test` / `[` — dize karşılaştırma `= == !=`, sayısal `-eq -ne -lt -le -gt -ge`, tekli `-z -n -e -f -r -d`, mantık `! -a -o` ve parantezler (parantezleri kabuk için tırnaklayın/kaçırın: `\( ... \)`); `-e/-f/-r/-d` RAM ve VFS yollarına bakar.
 - `set` (argümansız değişken listesi, `set -- ...` konum parametreleri), `unset [-v] ad...`, `export ad=deger...` (yalnız kabuk içi değişken; süreç ortamı yok), `local ad[=deger]...`
+- `set -o pipefail` boru hattını son sıfır olmayan aşamanın durumuyla sonuçlandırır; `set +o pipefail` varsayılan son aşama durumunu kullanır. `$?` son komutun veya boru hattının durumunu verir.
 - `read [-r] [-p istem] [ad...]` — boru/yönlendirme girdisinden okur; girdi yoksa etkileşimli kabukta klavye/seriden satır okur (`-p` istemi yazar; backspace düzenler, Ctrl+C iptal eder, Ctrl+D boş satırda hata döndürür). Son ad satırın kalanını alır; ad yoksa `REPLY`.
 - `cd [-L|-P] [dizin]` — argümansız `HOME` (başlangıçta `/`), `cd -` önceki dizine (`OLDPWD`, yeni yolu yazar). Var olan RAM veya VFS dizinlerine girer; `PWD`/`OLDPWD` güncellenir.
 - `pwd` — geçerli dizini yazar (`-L`/`-P` kabul edilir).

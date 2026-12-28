@@ -29,6 +29,10 @@ void pic_unmask(uint8_t irq)
         outb(PIC1_DATA, (uint8_t)(inb(PIC1_DATA) & ~(1u << irq)));
     } else if (irq < 16) {
         outb(PIC2_DATA, (uint8_t)(inb(PIC2_DATA) & ~(1u << (irq - 8))));
+        /* Slave PIC interrupts reach the CPU only through the cascade line. */
+        if (irq != 2) {
+            pic_unmask(2);
+        }
     }
 }
 

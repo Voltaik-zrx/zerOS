@@ -707,7 +707,7 @@ static void cmd_disk(void)
             continue;
         }
         found++;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < ata_partition_count(d); i++) {
             uint32_t lba = 0;
             uint32_t sectors = 0;
             uint8_t type = 0;
@@ -764,7 +764,8 @@ static void cmd_disktest(void)
             return;
         }
     }
-    kprintf("disktest: PASS (ATA PIO write/read/flush, LBA28 LBA %u)\n", lba);
+    kprintf("disktest: PASS (ATA %s write/read/flush, LBA28 LBA %u)\n",
+            ata_dma_available() ? "DMA" : "PIO", lba);
 }
 
 static void cmd_uptime(void)

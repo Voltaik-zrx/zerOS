@@ -15,12 +15,15 @@ struct ata_dev {
 
 /* Detect drives on the primary ATA bus (master and slave). */
 void ata_init(void);
+void ata_irq_enable(void);
+int ata_dma_available(void);
 
 /* Detected drive info; NULL if idx out of range or drive absent. */
 struct ata_dev *ata_drive(int idx);
 
-/* PIO LBA28 sector access on the primary bus. buf must hold count*512
- * bytes. Return 0 on success, -1 on error/timeout. */
+/* LBA28 sector access on the primary bus (PCI bus-master DMA when
+ * available, PIO fallback). buf must hold count*512 bytes. Return 0 on
+ * success, -1 on error/timeout. */
 int ata_read_sectors(int drive, uint32_t lba, uint8_t count, void *buf);
 int ata_write_sectors(int drive, uint32_t lba, uint8_t count, const void *buf);
 

@@ -84,6 +84,7 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
     kprintf("[proc] scheduler ready: task 0 is the kernel shell (pid 0), ring-3 user tasks supported\n");
 
     pic_init();
+    ata_irq_enable();
     timer_init(TIMER_HZ);
     keyboard_init();
     kprintf("[irq] 8259 PIC remapped (0x20/0x28), PIT %u Hz, PS/2 keyboard\n",

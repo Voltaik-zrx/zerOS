@@ -59,7 +59,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `/proc/uptime`, `/proc/meminfo`, `/proc/partitions` salt okunur bilgi düğümleri; ring-3 okuma testi
 - [x] `/dev/null` ve `/dev/zero` aygıt düğümleri (okuma davranışı ring-3 testli)
 - [x] `/tmp` altında yazılabilir ramfs; `O_CREAT`/`O_TRUNC`/append ve ring-3 read/write testleri (dosya başına 1 MiB sınır)
-- [ ] IRQ14/15 ve DMA tabanlı ATA, RAM disk
+- [x] IRQ14 ve PCI bus-master DMA tabanlı ATA (PIO yedeği; QEMU `disktest` DMA doğrulamalı)
+- [ ] RAM disk
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

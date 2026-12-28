@@ -207,7 +207,7 @@ static void cmd_help(void)
     kprintf("  builtins        echo printf test [ set unset export read shift\n");
     kprintf("                  exit return break continue local eval source .\n");
     kprintf("                  cd pwd\n");
-    kprintf("  utilities       cat ls wc tr grep head\n");
+    kprintf("  utilities       cat ls wc tr grep head tail sort uniq\n");
     kprintf("  line editing    arrows, Home/End, Delete, Ctrl+A/E/U/K/W/L,\n");
     kprintf("                  history Ctrl+P/N or Up/Down, Tab completion\n");
     kprintf("  example         for i in a b c; do echo $i; done | tr a-z A-Z\n");

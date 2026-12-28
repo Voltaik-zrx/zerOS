@@ -62,7 +62,7 @@ static int stream_from_arg(struct zbash *sh, const char *name, struct stream *st
         } else if (rc == -3) {
             console_puts(": out of memory\n");
         } else {
-            console_puts(": No such file\n");
+            console_puts(": No such file or directory\n");
         }
         return -1;
     }

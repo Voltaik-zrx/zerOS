@@ -822,6 +822,34 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
             node->type != ZDT_FILE) {
             return -1;
         }
+        if (node->device != VFS_DEVICE_NONE) {
+            /* Synthetic nodes such as /proc have no backing data or fixed
+             * size. Read them through VFS so every terminal utility sees the
+             * same generated contents as the read syscall. */
+            const size_t cap = 4096;
+            char *buf = (char *)kmalloc(cap + 1);
+            if (buf == NULL) return -3;
+            size_t used = 0;
+            while (used < cap) {
+                size_t chunk = cap - used;
+                if (chunk > 128) chunk = 128;
+                int64_t got = vfs_read_node(node, used, buf + used, chunk);
+                if (got < 0) { kfree(buf); return -1; }
+                if (got == 0) break;
+                used += (size_t)got;
+            }
+            if (used == cap) {
+                char probe;
+                if (vfs_read_node(node, used, &probe, 1) > 0) {
+                    kfree(buf);
+                    return -3;
+                }
+            }
+            buf[used] = '\0';
+            *out = buf;
+            *len = used;
+            return 0;
+        }
         data = node->data != NULL ? node->data : (const uint8_t *)"";
         n = (size_t)node->size;
     }

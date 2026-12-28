@@ -1,0 +1,9 @@
+[Service]
+Name=Ignore SIGTERM
+Description=Tests the stop timeout path
+ExecStart=/bin/systemz-test ignore-term ignore
+Restart=no
+Enabled=false
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

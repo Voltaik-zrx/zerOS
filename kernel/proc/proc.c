@@ -279,8 +279,8 @@ static int setup_argv(uint64_t as, const char *const *argv, int argc,
     return 0;
 }
 
-static int spawn_node(struct vfs_node *node, const char *name,
-                      const char *const *argv, int argc)
+static int spawn_node_ex(struct vfs_node *node, const char *name,
+                         const char *const *argv, int argc, int boot_init)
 {
     if (node == NULL || node->type != ZDT_FILE || node->data == NULL ||
         node->size == 0) {
@@ -353,7 +353,12 @@ static int spawn_node(struct vfs_node *node, const char *name,
     t->fds[0] = fin;
     t->fds[1] = fout;
     t->fds[2] = ferr;
-    if (current != NULL && current->pid == 0 && console_sid < 0) {
+    if (boot_init) {
+        /* PID 1 runs outside the interactive console session so shells
+         * started later can claim the controlling terminal. */
+        t->sid = 0;
+        t->pgid = 0;
+    } else if (current != NULL && current->pid == 0 && console_sid < 0) {
         console_sid = t->sid;
         console_fg_pgid = t->pgid;
     }
@@ -365,7 +370,7 @@ static int spawn_node(struct vfs_node *node, const char *name,
     return t->pid;
 }
 
-int proc_spawn_path(const char *path)
+static int spawn_path_ex(const char *path, int boot_init)
 {
     if (path == NULL || path[0] == '\0') {
         return -ZE_NOENT;
@@ -390,25 +395,72 @@ int proc_spawn_path(const char *path)
     char name[16];
     copy_name(name, base, sizeof(name));
     const char *argv[1] = { name };
-    return spawn_node(node, name, argv, 1);
+    return spawn_node_ex(node, name, argv, 1, boot_init);
 }
 
-int proc_spawn_builtin(const char *name)
+int proc_spawn_path(const char *path)
+{
+    return spawn_path_ex(path, 0);
+}
+
+int proc_start_init(const char *path)
+{
+    int rc = spawn_path_ex(path, 1);
+    if (rc > 0) {
+        kprintf("user: started systemz-init as pid %d\n", rc);
+    }
+    return rc;
+}
+
+int proc_spawn_builtin_argv(const char *name, const char *const *argv,
+                            int argc)
 {
     if (name == NULL || name[0] == '\0') {
         return -ZE_NOENT;
     }
-    if (name[0] == '/') {
-        return proc_spawn_path(name);
-    }
     char path[ZEROS_PATH_MAX];
     size_t nlen = strlen(name);
-    if (nlen + 6 >= sizeof(path)) {
-        return -ZE_NAMETOOLONG;
+    if (name[0] == '/') {
+        if (nlen >= sizeof(path)) {
+            return -ZE_NAMETOOLONG;
+        }
+        memcpy(path, name, nlen + 1);
+    } else {
+        if (nlen + 6 >= sizeof(path)) {
+            return -ZE_NAMETOOLONG;
+        }
+        memcpy(path, "/bin/", 5);
+        memcpy(path + 5, name, nlen + 1);
     }
-    memcpy(path, "/bin/", 5);
-    memcpy(path + 5, name, nlen + 1);
-    return proc_spawn_path(path);
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(vfs_root(), path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    if (node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+    const char *base = name;
+    for (const char *p = name; *p != '\0'; p++) {
+        if (*p == '/') {
+            base = p + 1;
+        }
+    }
+    if (*base == '\0') {
+        base = name;
+    }
+    char task_name[16];
+    copy_name(task_name, base, sizeof(task_name));
+    if (argv == NULL || argc <= 0) {
+        const char *single[1] = { task_name };
+        return spawn_node_ex(node, task_name, single, 1, 0);
+    }
+    return spawn_node_ex(node, task_name, argv, argc, 0);
+}
+
+int proc_spawn_builtin(const char *name)
+{
+    return proc_spawn_builtin_argv(name, NULL, 0);
 }
 
 static void task_launch(void)
@@ -562,12 +614,21 @@ static void terminate_current(int code)
             t->fds[i] = NULL;
         }
     }
-    /* Orphaned children are re-parented to the kernel shell (pid 0). */
+    /* Orphaned children are re-parented to the userland init (pid 1) when
+     * it is alive; otherwise the kernel shell (pid 0) reaps them. */
+    struct task *init_task = find_task(1);
+    int reparent_to_init = (init_task != NULL && init_task != t &&
+                            init_task->state != TASK_ZOMBIE);
     for (int i = 0; i < MAX_TASKS; i++) {
         if (tasks[i].state != TASK_UNUSED && tasks[i].pid != t->pid &&
             tasks[i].ppid == t->pid) {
-            tasks[i].ppid = 0;
-            tasks[i].orphaned = 1;
+            if (reparent_to_init) {
+                tasks[i].ppid = 1;
+                tasks[i].orphaned = 0;
+            } else {
+                tasks[i].ppid = 0;
+                tasks[i].orphaned = 1;
+            }
         }
     }
     t->exit_code = code;
@@ -822,7 +883,8 @@ int proc_getppid(void)
 
 static int process_control_visible(const struct task *t)
 {
-    return t != NULL && (t == current || t->ppid == current->pid ||
+    return t != NULL && (t == current || current->pid == 1 ||
+                         t->ppid == current->pid ||
                          t->sid == current->sid);
 }
 
@@ -1334,10 +1396,10 @@ int proc_fd_fcntl(int fd, int command, long argument)
     case ZFC_GETFL:
         return f->flags;
     case ZFC_SETFL:
-        if (argument & ~ZO_APPEND) {
+        if (argument & ~(ZO_APPEND | ZO_NONBLOCK)) {
             return -ZE_INVAL;
         }
-        f->flags = (f->flags & ~ZO_APPEND) | (int)argument;
+        f->flags = (f->flags & ~(ZO_APPEND | ZO_NONBLOCK)) | (int)argument;
         return 0;
     default:
         return -ZE_INVAL;

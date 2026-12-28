@@ -18,9 +18,9 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
            -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on"
            -boot order=d)
 
-# Give the timer a moment before running the commands.
+# Give the kernel and SystemZ init time to finish booting before commands.
 (
-    sleep 0.6
+    sleep 1.0
     printf 'help\n'
     sleep 0.1
     printf 'version\n'
@@ -150,6 +150,15 @@ check() {
     fi
 }
 
+check_regex() {
+    if grep -qE "$1" "$OUT"; then
+        echo "ok   : /$1/"
+    else
+        echo "FAIL : /$1/"
+        exit 1
+    fi
+}
+
 check "ZerOS / Zerox kernel 0.1.0"
 check "(x86_64, 64-bit long mode)"
 check "usable detected"
@@ -180,8 +189,9 @@ check "part2: type=0x83 start=128 sectors=127"
 check "ata1: ATA \"QEMU HARDDISK\""
 check "disk: Zerofs partition mounted at /disk"
 check "address space clone"
-check "user: started init as pid 1"
-check "init: hello from ring 3, pid=1 ppid=0"
+check "user: started systemz-init as pid 1"
+check "user: started init as pid "
+check "init: hello from ring 3, pid="
 check "init: user pointer check ok"
 check "init: brk ok"
 check "init: mmap ok"
@@ -218,7 +228,7 @@ check "init: stop/continue waitpid semantics ok"
 check "init: signal disposition/delivery/return/wakeup ok"
 check "[user] page fault addr=0x0000000000100000 (protection, read, user)"
 check "init: ALL TESTS PASSED"
-check "user: pid 1 exited with status 0"
+check_regex '^user: pid [0-9]+ exited with status 0' 
 check "user: started sh as pid "
 check "sh: ZerOS user shell (type 'help' for commands)"
 check "mounted /disk3"
@@ -272,6 +282,9 @@ check "ZerOS serial shell works"
 check "zbash: boguscmd: command not found"
 check "zbash (Bash-compatible scripting shell):"
 check "rebooting..."
+
+echo "--- SystemZ boot, control and logging ---"
+./scripts/test-systemz.sh
 
 echo "--- keyboard (PS/2 via QEMU sendkey) ---"
 python3 scripts/test-keyboard.py

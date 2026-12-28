@@ -1,0 +1,8 @@
+[Service]
+Name=Console Stream Test
+Description=Writes straight to the console
+ExecStart=/bin/systemz-test demo consconsole
+Restart=no
+Enabled=false
+StandardOutput=console
+StandardError=console

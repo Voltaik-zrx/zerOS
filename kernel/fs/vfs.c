@@ -160,6 +160,32 @@ void ramfs_init(void)
     struct vfs_node *tmp = vfs_add_node(root_node, "tmp", ZDT_DIR, NULL, 0, 1);
     if (tmp == NULL) kprintf("[vfs] warning: cannot create writable /tmp ramfs\n");
     else kprintf("[vfs] writable ramfs ready at /tmp\n");
+    struct vfs_node *run = vfs_add_node(root_node, "run", ZDT_DIR, NULL, 0, 1);
+    struct vfs_node *run_sz = NULL;
+    if (run == NULL) {
+        kprintf("[vfs] warning: cannot create writable /run ramfs\n");
+    } else {
+        run_sz = vfs_add_node(run, "systemz", ZDT_DIR, NULL, 0, 1);
+        if (run_sz == NULL ||
+            vfs_add_node(run_sz, "ipc", ZDT_DIR, NULL, 0, 1) == NULL) {
+            kprintf("[vfs] warning: cannot create /run/systemz/ipc\n");
+        } else {
+            kprintf("[vfs] writable ramfs ready at /run/systemz/ipc\n");
+        }
+    }
+    struct vfs_node *var = vfs_add_node(root_node, "var", ZDT_DIR, NULL, 0, 1);
+    struct vfs_node *var_log = NULL;
+    if (var == NULL) {
+        kprintf("[vfs] warning: cannot create writable /var ramfs\n");
+    } else {
+        var_log = vfs_add_node(var, "log", ZDT_DIR, NULL, 0, 1);
+        if (var_log == NULL ||
+            vfs_add_node(var_log, "systemz", ZDT_DIR, NULL, 0, 1) == NULL) {
+            kprintf("[vfs] warning: cannot create /var/log/systemz\n");
+        } else {
+            kprintf("[vfs] writable ramfs ready at /var/log/systemz\n");
+        }
+    }
 }
 
 static struct vfs_node *find_child(struct vfs_node *dir, const char *name)

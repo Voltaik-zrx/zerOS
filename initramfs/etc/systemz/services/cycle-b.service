@@ -1,0 +1,5 @@
+[Service]
+Name=Cycle B
+ExecStart=/bin/systemz-test demo cycle-b
+After=cycle-a
+Enabled=false

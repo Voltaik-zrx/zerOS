@@ -37,6 +37,8 @@
 #define SYS_TCGETPGRP 33
 #define SYS_TCSETPGRP 34
 #define SYS_MOUNT     35
+#define SYS_REBOOT    36
+#define SYS_POWEROFF  37
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
@@ -91,6 +93,7 @@
 #define ZO_CREAT    0x40
 #define ZO_TRUNC    0x200
 #define ZO_APPEND   0x400
+#define ZO_NONBLOCK 0x800
 
 /* dup/fcntl descriptor operations. */
 #define ZFC_DUPFD    0

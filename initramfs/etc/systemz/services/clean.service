@@ -1,0 +1,10 @@
+[Service]
+Name=Clean Exit Test
+Description=Exits cleanly
+ExecStart=/bin/systemz-test exit0 clean
+Restart=on-failure
+RestartDelay=50
+Enabled=false
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

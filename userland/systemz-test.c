@@ -1,0 +1,118 @@
+#include <zeros/unistd.h>
+
+static void say(const char *a, const char *b)
+{
+    puts("systemz-test: ");
+    puts(a);
+    if (b != 0) {
+        putchar(' ');
+        puts(b);
+    }
+    putchar('\n');
+}
+
+static void append_line(const char *path, const char *tag)
+{
+    int fd = open(path, ZO_CREAT | ZO_WRONLY | ZO_APPEND);
+    if (fd >= 0) {
+        (void)write(fd, tag, strlen(tag));
+        (void)write(fd, "\n", 1);
+        close(fd);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    const char *mode = (argc > 1) ? argv[1] : "demo";
+    const char *arg = (argc > 2) ? argv[2] : 0;
+
+    if (strcmp(mode, "demo") == 0) {
+        say("demo", arg ? arg : "running");
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "mark") == 0) {
+        const char *path = (argc > 3) ? argv[3] : "/run/systemz/order.txt";
+        append_line(path, arg ? arg : "mark");
+        say("mark", arg ? arg : "done");
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "fail") == 0) {
+        say("fail", arg);
+        sleep_ms(50);
+        return 7;
+    }
+    if (strcmp(mode, "exit0") == 0) {
+        say("exit0", arg);
+        sleep_ms(120);
+        return 0;
+    }
+    if (strcmp(mode, "echo-args") == 0) {
+        say("args", arg);
+        for (int i = 3; i < argc; i++) {
+            puts("systemz-test: arg ");
+            puts(argv[i]);
+            putchar('\n');
+        }
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "spam") == 0) {
+        for (int i = 0; i < 400; i++) {
+            (void)write(1, "systemz-test: spam line for rotation check 0123456789\n", 54);
+        }
+        say("spam", "done");
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "ignore-term") == 0) {
+        struct zeros_sigaction sa;
+        sa.handler = ZSIG_IGN;
+        sa.mask = 0;
+        sa.flags = 0;
+        sa.restorer = 0;
+        (void)sigaction(ZSIGTERM, &sa, 0);
+        say("ignore-term", arg);
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "ipc-bad") == 0) {
+        int fd = open("/run/systemz/ipc/bad.req", ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+        if (fd >= 0) {
+            (void)write(fd, "this is not a valid request\n", 28);
+            close(fd);
+            say("ipc-bad", "written");
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(mode, "ipc-unauth") == 0) {
+        int fd = open("/run/systemz/ipc/999.req", ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+        if (fd >= 0) {
+            const char *req = "SZ1\ntoken 1-1\ncmd reboot\narg \n";
+            (void)write(fd, req, strlen(req));
+            close(fd);
+            say("ipc-unauth", "written");
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(mode, "reboot-denied") == 0) {
+        int r1 = reboot_system();
+        int r2 = poweroff_system();
+        puts("systemz-test: reboot=");
+        put_int(r1);
+        puts(" poweroff=");
+        put_int(r2);
+        putchar('\n');
+        return (r1 < 0 && r2 < 0) ? 0 : 1;
+    }
+    say("unknown-mode", mode);
+    return 2;
+}

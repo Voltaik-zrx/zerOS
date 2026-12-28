@@ -1,0 +1,7 @@
+[Service]
+Name=Missing Requirement
+ExecStart=/bin/systemz-test demo badreq
+Requires=ghost.service
+Enabled=false
+StandardOutput=log
+StandardError=log

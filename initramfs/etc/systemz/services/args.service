@@ -1,0 +1,9 @@
+[Service]
+Name=Argument Test
+Description=Quoted ExecStart argument test
+ExecStart="/bin/systemz-test" echo-args alpha "two words"
+Restart=no
+Enabled=false
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

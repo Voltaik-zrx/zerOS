@@ -1,0 +1,10 @@
+[Service]
+Name=Crash Loop Test
+Description=Exits with failure after a short delay
+ExecStart=/bin/systemz-test fail crash
+Restart=on-failure
+RestartDelay=50
+Enabled=false
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

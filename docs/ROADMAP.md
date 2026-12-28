@@ -39,7 +39,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `int 0x80` sistem çağrısı ABI'si: `exit`, `read`, `write`, `fork`, `exec`, `waitpid`, `getpid`, `getppid`, `yield`, `sleep`, `ticks`, `brk`, `mmap`, `munmap` (ileride `open`/VFS)
 - [x] Görev yapısı, 16 KiB çekirdek yığını, `swtch` bağlam değiştirme, PIT ile ring-3 öncelikli yuvarlak-robin zamanlayıcı
 - [x] `fork` (adres alanı istekli kopya), `exec` (gömülü program görüntüsü), `waitpid`, zombi toplama, hata izolasyonu
-- [x] PID 1 gömülü `init` (fork/exec/wait/brk/mmap/sleep/zamanlayıcı öncelik testleri) ve `child`; `init`/`run`/`ps` çekirdek komutları
+- [x] PID 1 SystemZ init (aşağıda) ve gömülü `/bin/init` (fork/exec/wait/brk/mmap/sleep/zamanlayıcı öncelik testleri) + `child`; `init`/`run [args]`/`ps` çekirdek komutları
 - [x] Temel dosya tanımlayıcı tablosu (16 fd, refcount'lu açık dosya nesneleri) ve kullanıcı kabuğu `sh` M3'ün ilk diliminde tamamlandı
 - [x] `dup`/`dup2`/`fcntl` (`F_DUPFD`, descriptor flags, `FD_CLOEXEC`; QEMU ring-3 regresyon testleri, 2026-12-27)
 - [x] Anonim süreçler arası pipe (`pipe`, bloklanan read/write, EOF, `EPIPE`, bounded ring buffer; QEMU ring-3 testli, 2026-12-27)
@@ -64,6 +64,17 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Blok aygıt katmanı (`ram0`, `ata0`, `ata1`; sınır denetimli 512 baytlık sektör G/Ç, RAM disk öz testi; Zerofs disk mount'u bu katmandan okur)
 - [x] Yazılabilir disk dosya sistemi (ZRWFS1: 512 baytlık sektörler, süperblok + 16 girişlik tablo + dosya başına 7 sektörlük sabit yuva; `mount` sihre göre Zerofs/ZRWFS seçer, `O_CREAT`/`O_TRUNC`/append/yazma disk sektörlerine geri yazar; ring-3 mount, kapasite ve yeniden mount kalıcılık testleri)
 - [ ] Dosya sistemi sertleştirme: `unlink`/`rename`, alt dizinler, atomik metadata güncellemesi ve bölüm başına tek yazılabilir mount denetimi
+
+## M3.5 — SystemZ PID 1 init ve servis yöneticisi (ilk sürüm tamamlandı, 2026-12-28)
+
+- [x] Kullanıcı alanı PID 1 `systemz-init`: `[Service]` `.service` ayrıştırma/doğrulama, dizinler (`/etc/systemz/services`, `/var/log/systemz`, `/run/systemz/ipc`), `/persist` ZRWFS mount ve kalıcı `sz-<id>.en` enable/disable durumu, servis dizini yoksa kurtarma modu altyapısı
+- [x] Supervisor: STOPPED/STARTING/RUNNING/STOPPING/FAILED, PID/çıkış kodu/sinyal/restart sayacı, `Restart=no|on-failure|always`, 5/30 s restart storm sınırı, 1 s start/stop timeout → SIGKILL, `ExecStop`, `setpgid` süreç grubu, yetim toplama
+- [x] Bağımlılık grafiği (`After`/`Requires`/`Wants`), döngü algılama, bağımlılık sırasına göre boot, eksik/başarısız zorunlu bağımlılık raporu, takılan servislerin boot'u kilitlememesi
+- [x] Dosya tabanlı IPC (`/run/systemz/ipc/<pid>.req|.res`, token eşleşmesi, bozuk/yetkisiz istek reddi), `systemz`/`systemzctl` CLI: `start|stop|restart|status|list|enable|disable|reboot|poweroff`
+- [x] Pipe tabanlı stdout/stderr yakalama, nonblocking pipe read (`ZO_NONBLOCK`), SystemZ kendi logu, 16 KiB log rotasyonu (`.log.old`), log yazma hatasında güvenli devam
+- [x] Çekirdek desteği: `SYS_REBOOT`/`SYS_POWEROFF` (yalnız PID 1), yetimlerin PID 1'e reparent edilmesi, PID 1 süreç görünürlüğü, `/run/systemz/ipc` + `/var/log/systemz` ramfs, `run <name> [args...]`, `systemz` PID 1 boot akışı
+- [x] `scripts/test-systemz.sh` QEMU testleri: PID 1 boot, servis yaşam döngüsü, restart/storm, stop timeout, bağımlılık sırası/hatası, döngü, geçersiz config, IPC bozuk/yetkisiz, log/rotasyon, console akışı, enable/disable persist ve reboot/poweroff
+- [ ] Sıradaki SystemZ adımları: servis başına hazırlık bildirimi/oneshot, kurtarma kabuğu ve kurtarma boot seçeneği, UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kaldırmak), kullanıcı/UID yetki modeli veya imzalı IPC token'ı, kalıcı disk logları ve log boyut kotası, `RestartDelay` üst sınırı/backoff, boot sırasının paralelleştirilmesi
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

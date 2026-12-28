@@ -32,6 +32,8 @@ int setsid(void);
 int tcgetpgrp(int fd);
 int tcsetpgrp(int fd, int pgid);
 int mount(int drive, int partition, const char *mountpoint);
+int reboot_system(void);
+int poweroff_system(void);
 void _exit(int status) __attribute__((noreturn));
 int getpid(void);
 int getppid(void);

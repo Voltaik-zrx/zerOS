@@ -93,6 +93,16 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
             (uint32_t)TIMER_HZ);
 
     sti();
-    kprintf("[boot] interrupts enabled; starting kernel shell\n\n");
+    kprintf("[boot] interrupts enabled; starting systemz-init and kernel shell\n");
+    int init_rc = proc_start_init("/bin/systemz-init");
+    if (init_rc < 0) {
+        kprintf("[boot] systemz-init unavailable (%d); continuing with kernel shell\n",
+                init_rc);
+    } else {
+        /* Let PID 1 begin its boot pass before the kernel shell prompt so
+         * mount/boot diagnostics stay ahead of interactive input. */
+        proc_yield();
+    }
+    kprintf("\n");
     shell_run();
 }

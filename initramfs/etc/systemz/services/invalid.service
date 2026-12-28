@@ -1,0 +1,5 @@
+[Service]
+Name=Broken Config
+ExecStart=/bin/systemz-test demo broken
+BogusOption=1
+Enabled=true

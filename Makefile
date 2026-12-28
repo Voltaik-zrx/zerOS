@@ -75,7 +75,7 @@ USER_CFLAGS  := -m64 -std=gnu11 -O2 -g -Wall -Wextra \
                 -mcmodel=large -fno-asynchronous-unwind-tables -Iinclude -Iuserland/include -MMD -MP
 USER_LDFLAGS := -nostdlib -static -no-pie -Wl,-T,userland/user.ld \
                 -Wl,--build-id=none -Wl,-z,max-page-size=0x1000
-USER_PROGS   := init child sh cat ls mount
+USER_PROGS   := init child sh cat ls mount systemz-init systemz systemz-test
 USER_ELFS    := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 USER_COMMON_OBJS := $(BUILD)/user/crt0.o $(BUILD)/user/syscall.o $(BUILD)/user/ulib.o
 INITRAMFS_SRC := $(shell find initramfs -type f 2>/dev/null)
@@ -123,14 +123,25 @@ $(BUILD)/user/%.o: userland/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
+$(BUILD)/user/systemz-core.o: userland/systemz-core.c userland/systemz-core.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
 $(BUILD)/user/%.elf: $(BUILD)/user/%.o $(USER_COMMON_OBJS) userland/user.ld
 	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/$*.o $(USER_COMMON_OBJS)
+
+$(BUILD)/user/systemz-init.elf: $(BUILD)/user/systemz-init.o $(BUILD)/user/systemz-core.o $(USER_COMMON_OBJS) userland/user.ld
+	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/systemz-init.o $(BUILD)/user/systemz-core.o $(USER_COMMON_OBJS)
+
+$(BUILD)/user/systemz.elf: $(BUILD)/user/systemz.o $(BUILD)/user/systemz-core.o $(USER_COMMON_OBJS) userland/user.ld
+	$(CC) $(USER_LDFLAGS) -o $@ $(BUILD)/user/systemz.o $(BUILD)/user/systemz-core.o $(USER_COMMON_OBJS)
 
 $(BUILD)/initramfs.img: $(USER_ELFS) scripts/mkzerofs.py $(INITRAMFS_SRC)
 	@rm -rf $(BUILD)/initramfs-root
 	@mkdir -p $(BUILD)/initramfs-root/bin
 	@cp -r initramfs/. $(BUILD)/initramfs-root/
 	@for prog in $(USER_PROGS); do cp $(BUILD)/user/$$prog.elf $(BUILD)/initramfs-root/bin/$$prog; done
+	@cp $(BUILD)/user/systemz.elf $(BUILD)/initramfs-root/bin/systemzctl
 	python3 scripts/mkzerofs.py $@ $(BUILD)/initramfs-root
 
 $(BUILD)/initramfs_blob.c: $(BUILD)/initramfs.img scripts/embed_blob.py
@@ -170,7 +181,7 @@ test: $(ISO) $(DISKIMG) $(GPTDISKIMG)
 	./scripts/test.sh
 
 # Header dependency files emitted by -MMD (missing on a fresh tree).
--include $(C_OBJECTS:.o=.d) $(addprefix $(BUILD)/user/,$(addsuffix .d,$(USER_PROGS) syscall ulib))
+-include $(C_OBJECTS:.o=.d) $(addprefix $(BUILD)/user/,$(addsuffix .d,$(USER_PROGS) syscall ulib systemz-core))
 
 clean:
 	rm -rf $(BUILD)

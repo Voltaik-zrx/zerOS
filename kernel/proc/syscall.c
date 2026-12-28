@@ -19,6 +19,7 @@
 #include <zerox/timer.h>
 #include <zerox/string.h>
 #include <zerox/kprintf.h>
+#include <zerox/io.h>
 #include <zeros/abi.h>
 #include <zeros/syscall.h>
 
@@ -769,6 +770,31 @@ void syscall_dispatch(struct regs *r)
         }
         break;
     }
+    case SYS_REBOOT:
+        if (proc_getpid() != 1) {
+            ret = -ZE_PERM;
+        } else {
+            console_puts("\n[systemz] rebooting...\n");
+            outb(0x64, 0xFE);
+            for (;;) {
+                __asm__ volatile("cli; hlt");
+            }
+        }
+        break;
+    case SYS_POWEROFF:
+        if (proc_getpid() != 1) {
+            ret = -ZE_PERM;
+        } else {
+            console_puts("\n[systemz] poweroff\n");
+            /* QEMU/Bochs ACPI and legacy shutdown ports. */
+            outw(0x604, 0x2000);
+            outw(0xB004, 0x2000);
+            outw(0x4004, 0x3400);
+            for (;;) {
+                __asm__ volatile("cli; hlt");
+            }
+        }
+        break;
     default:
         (void)a5;
         (void)a6;

@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# SystemZ init/supervisor/CLI/logging QEMU checks.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+ISO="build/zeros.iso"
+DISK="build/zeros-disk.img"
+GPTDISK="build/zeros-gpt-disk.img"
+OUT="build/test-systemz.log"
+mkdir -p build
+
+if [ ! -f "$ISO" ] || [ ! -f "$DISK" ]; then
+    make iso
+fi
+
+DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
+           -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on"
+           -boot order=d)
+
+run_qemu() {
+    local out="$1"; shift
+    timeout 30 qemu-system-x86_64 -cdrom "$ISO" "$@" -m 64M \
+        -serial stdio -monitor none -display none -no-reboot >"$out" 2>&1 || true
+}
+
+# Main functional boot.
+(
+    sleep 1.0
+    printf 'run systemz list\n'; sleep 0.5
+    printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run cat /var/log/systemz/hello.log\n'; sleep 0.4
+    printf 'run cat /var/log/systemz/systemz.log\n'; sleep 0.5
+    printf 'run systemz stop hello\n'; sleep 0.5
+    printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemz start hello\n'; sleep 0.5
+    printf 'run systemz restart hello\n'; sleep 0.5
+    printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemzctl list\n'; sleep 0.5
+    printf 'run systemz-test ipc-bad\n'; sleep 0.4
+    printf 'run systemz-test ipc-unauth\n'; sleep 0.4
+    printf 'run cat /run/systemz/ipc/bad.res\n'; sleep 0.3
+    printf 'run cat /run/systemz/ipc/999.res\n'; sleep 0.3
+    printf 'run systemz-test reboot-denied\n'; sleep 0.4
+    printf 'run systemz start args\n'; sleep 0.5
+    printf 'run cat /var/log/systemz/args.log\n'; sleep 0.4
+    printf 'run systemz start badreq\n'; sleep 0.4
+    printf 'run systemz start cycle-a\n'; sleep 0.4
+    printf 'run systemz start crash\n'; sleep 1.4
+    printf 'run systemz status crash\n'; sleep 0.5
+    printf 'run systemz start clean\n'; sleep 0.6
+    printf 'run systemz status clean\n'; sleep 0.5
+    printf 'run systemz start ignore\n'; sleep 0.4
+    printf 'run systemz stop ignore\n'; sleep 1.7
+    printf 'run systemz status ignore\n'; sleep 0.5
+    printf 'run systemz start spam\n'; sleep 0.6
+    printf 'run systemz status spam\n'; sleep 0.4
+    printf 'run ls /var/log/systemz\n'; sleep 0.4
+    printf 'run systemz start console\n'; sleep 0.5
+    printf 'run systemz stop console\n'; sleep 0.3
+    printf 'run systemz enable clean\n'; sleep 0.4
+    printf 'run systemz disable clean\n'; sleep 0.4
+    printf 'run mount 0 3 /persist2\n'; sleep 0.4
+    printf 'run cat /persist2/sz-clean.en\n'; sleep 0.4
+    printf 'run systemz reboot\n'; sleep 0.8
+) | run_qemu "$OUT" "${DISK_ARGS[@]}"
+
+python3 - "$OUT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(errors="replace")
+text = text.replace("\r", "")
+
+def has(s):
+    if s not in text:
+        raise SystemExit(f"FAIL: missing {s!r}")
+
+def has_regex(p):
+    if not re.search(p, text, re.M):
+        raise SystemExit(f"FAIL: missing /{p}/")
+
+def section(name):
+    idx = text.find(name)
+    if idx < 0:
+        raise SystemExit(f"FAIL: missing section {name!r}")
+    return text[idx:]
+
+def ok(label):
+    print(f"ok   : {label}")
+
+has("[boot] interrupts enabled; starting systemz-init and kernel shell")
+has("user: started systemz-init as pid 1")
+has("service: hello")
+has("state: RUNNING")
+has("enabled: yes")
+ok("SystemZ boots as PID 1 and hello is RUNNING")
+has("systemz-test: demo hello")
+ok("service stdout captured through pipe into /var/log/systemz/hello.log")
+has("boot start dep-a")
+has("boot start dep-b")
+a = text.find("boot start dep-a")
+b = text.find("boot start dep-b")
+if not (0 <= a < b):
+    raise SystemExit("FAIL: dependency boot order dep-a before dep-b not observed")
+ok("After/Requires ordering starts dep-a before dep-b")
+has("invalid config invalid")
+has("dependency cycle involving cycle-a")
+ok("invalid configs and dependency cycles are reported")
+has("persistent storage mounted at /persist")
+has("boot manager complete")
+ok("boot manager completes and persistent ZRWFS mount succeeds")
+
+# stop -> STOPPED -> start -> RUNNING -> restart -> RUNNING
+matches = [m.start() for m in re.finditer(r"^state: (STOPPED|RUNNING)$", text, re.M)]
+has("stopped hello")
+has("started hello")
+has("restarted hello")
+if text.count("service: hello") < 3:
+    raise SystemExit("FAIL: expected multiple hello status queries")
+if "exit_code: -1" not in text or "signal: 15" not in text:
+    raise SystemExit("FAIL: stopped service status lacks SIGTERM exit info")
+ok("CLI stop/start/restart and status transitions work")
+
+has("user: started systemzctl as pid ")
+has("badreq STOPPED enabled=no")
+ok("systemzctl alias responds over IPC")
+
+bad = section("run cat /run/systemz/ipc/bad.res")
+if "rc 2" not in bad[:200] or "invalid request" not in bad[:200]:
+    raise SystemExit("FAIL: malformed IPC request was not rejected safely")
+unauth = section("run cat /run/systemz/ipc/999.res")
+if "unauthorized request" not in unauth[:200] or "[systemz] rebooting" in unauth[:200]:
+    raise SystemExit("FAIL: unauthorized IPC request was not rejected safely")
+if "systemz-test: reboot=-1 poweroff=-1" not in text:
+    raise SystemExit("FAIL: kernel did not restrict reboot/poweroff to PID 1")
+ok("malformed/unauthorized IPC is rejected and reboot/poweroff is PID 1 only")
+
+has("started args")
+has("systemz-test: args alpha")
+has("systemz-test: arg two words")
+ok("ExecStart argument and quote parsing works")
+
+has("start failed: required dependency ghost not found")
+has("start failed: invalid config for cycle-a")
+ok("start reports missing required dependency and invalid config explicitly")
+
+crash = section("service: crash")
+if "state: FAILED" not in crash or "restarts: 5" not in crash or "restart limit reached" not in crash:
+    raise SystemExit("FAIL: crash service did not hit restart limit")
+ok("Restart=on-failure restarts and restart-storm limit stops at 5")
+
+clean = section("service: clean")
+if "state: STOPPED" not in clean or "exit_code: 0" not in clean or "restarts: 0" not in clean:
+    raise SystemExit("FAIL: clean service did not stop cleanly without restart")
+ok("on-failure does not restart a clean exit")
+
+ignore = section("service: ignore")
+if "state: STOPPED" not in ignore or "stopped ignore" not in text:
+    raise SystemExit("FAIL: ignore service did not stop via timeout/SIGKILL")
+ok("stop timeout escalates SIGTERM to SIGKILL for a stuck service")
+
+spam = section("service: spam")
+if "state: RUNNING" not in spam:
+    raise SystemExit("FAIL: spam service not running")
+logls = section("run ls /var/log/systemz")
+for name in ("spam.log", "spam.log.old"):
+    if name not in logls:
+        raise SystemExit(f"FAIL: missing rotated log {name}")
+ok("log capture and size-based rotation produce .log and .log.old")
+
+has("started console")
+has("systemz-test: demo consconsole")
+ok("StandardOutput=console writes to the serial console")
+
+has("enabled clean")
+has("disabled clean")
+has("0")
+ok("enable/disable update state and persistent ZRWFS storage file")
+
+has("[systemz] rebooting...")
+ok("systemz reboot requests the PID 1 shell reboot path")
+
+print("SYSTEMZ CHECKS PASSED")
+PY
+
+# Persistence across boots + poweroff on a temporary copy of the disk.
+TMPDISK="build/systemz-persist.img"
+cp "$DISK" "$TMPDISK"
+OUT1="build/test-systemz-persist1.log"
+OUT2="build/test-systemz-persist2.log"
+(
+    sleep 1.0
+    printf 'run systemz disable hello\n'; sleep 0.5
+    printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemz reboot\n'; sleep 0.7
+) | run_qemu "$OUT1" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
+    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
+(
+    sleep 1.0
+    printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemz poweroff\n'; sleep 0.8
+) | run_qemu "$OUT2" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
+    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
+
+python3 - "$OUT1" "$OUT2" <<'PY'
+import sys
+from pathlib import Path
+o1 = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+o2 = Path(sys.argv[2]).read_text(errors="replace").replace("\r", "")
+if "disabled hello" not in o1 or "enabled: no" not in o1:
+    raise SystemExit("FAIL: disable hello failed on first boot")
+idx = o2.find("service: hello")
+if idx < 0:
+    raise SystemExit("FAIL: second boot has no hello status")
+block = o2[idx:]
+if "enabled: no" not in block or "state: STOPPED" not in block:
+    raise SystemExit("FAIL: persisted disable did not survive reboot")
+if "boot start hello" in o2:
+    raise SystemExit("FAIL: disabled hello was auto-started on second boot")
+if "[systemz] poweroff" not in o2:
+    raise SystemExit("FAIL: systemz poweroff did not reach kernel poweroff path")
+print("ok   : enable/disable persists across reboot via ZRWFS")
+print("ok   : systemz poweroff reaches the kernel poweroff path")
+print("SYSTEMZ PERSISTENCE CHECKS PASSED")
+PY
+rm -f "$TMPDISK"

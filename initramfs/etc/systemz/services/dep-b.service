@@ -1,0 +1,12 @@
+[Service]
+Name=Dependency B
+Description=Boot dependency dependent
+ExecStart=/bin/systemz-test demo dep-b
+After=dep-a
+Requires=dep-a
+Restart=on-failure
+RestartDelay=100
+Enabled=true
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

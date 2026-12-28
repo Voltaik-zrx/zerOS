@@ -1,0 +1,8 @@
+[Service]
+Name=Log Rotation Test
+Description=Produces more than the log rotation threshold
+ExecStart=/bin/systemz-test spam
+Restart=no
+Enabled=false
+StandardOutput=log
+StandardError=log

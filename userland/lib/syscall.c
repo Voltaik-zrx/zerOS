@@ -152,6 +152,16 @@ int mount(int drive, int partition, const char *mountpoint)
                          0, 0, 0);
 }
 
+int reboot_system(void)
+{
+    return (int)syscall6(SYS_REBOOT, 0, 0, 0, 0, 0, 0);
+}
+
+int poweroff_system(void)
+{
+    return (int)syscall6(SYS_POWEROFF, 0, 0, 0, 0, 0, 0);
+}
+
 void _exit(int status)
 {
     syscall6(SYS_EXIT, status, 0, 0, 0, 0, 0);

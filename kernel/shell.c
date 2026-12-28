@@ -158,9 +158,22 @@ static void cmd_memtest(void)
     }
 }
 
-static void cmd_run_user(const char *name)
+static void cmd_run_user_argv(const char *name, int argc, char **argv)
 {
-    int pid = proc_spawn_builtin(name);
+    int pid;
+    if (argc > 1) {
+        const char *args[ZEROS_ARG_MAX];
+        if (argc > ZEROS_ARG_MAX) {
+            kprintf("user: too many arguments\n");
+            return;
+        }
+        for (int i = 0; i < argc; i++) {
+            args[i] = argv[i];
+        }
+        pid = proc_spawn_builtin_argv(name, args, argc);
+    } else {
+        pid = proc_spawn_builtin(name);
+    }
     if (pid < 0) {
         kprintf("user: cannot start '%s' from /bin (error %d)\n", name, pid);
         return;
@@ -173,6 +186,11 @@ static void cmd_run_user(const char *name)
     } else {
         kprintf("user: pid %d exited with status %d\n", rc, status);
     }
+}
+
+static void cmd_run_user(const char *name)
+{
+    cmd_run_user_argv(name, 0, NULL);
 }
 
 static void cmd_help(void)
@@ -831,9 +849,9 @@ static int shell_command_cb(void *user, int argc, char **argv)
     }
     if (strcmp(cmd, "run") == 0) {
         if (argc < 2) {
-            kprintf("usage: run <name>  (/bin: init, child, sh, cat, ls)\n");
+            kprintf("usage: run <name> [args...]  (/bin programs)\n");
         } else {
-            cmd_run_user(argv[1]);
+            cmd_run_user_argv(argv[1], argc - 1, argv + 1);
         }
         return 0;
     }
@@ -1579,6 +1597,7 @@ static int shell_read_line(void *user, char *buf, size_t cap)
             c = serial_getchar();
         }
         if (c < 0) {
+            proc_yield();
             __asm__ volatile("hlt" : : : "memory");
             continue;
         }
@@ -1658,6 +1677,7 @@ void shell_run(void)
             got = 1;
         }
         if (!got) {
+            proc_yield();
             __asm__ volatile("hlt" : : : "memory");
         }
     }

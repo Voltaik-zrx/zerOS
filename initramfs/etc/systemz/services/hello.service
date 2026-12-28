@@ -1,0 +1,10 @@
+[Service]
+Name=Hello Demo
+Description=SystemZ demo service
+ExecStart=/bin/systemz-test demo hello
+Restart=always
+RestartDelay=100
+Enabled=true
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

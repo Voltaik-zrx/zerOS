@@ -23,7 +23,11 @@ enum {
     T_AMP,          /* single & (unsupported outside arithmetic) */
     T_DLESS,        /* << */
     T_HERESTRING,   /* <<< */
-    T_HEREDOC       /* resolved body */
+    T_HEREDOC,      /* resolved body */
+    T_REDIR_ERR,
+    T_REDIR_ERR_APPEND,
+    T_REDIR_ERR_TO_OUT,
+    T_REDIR_BOTH
 };
 
 struct token {
@@ -474,6 +478,13 @@ static int lex_all(struct lexer *lx)
         }
         if (c == '&') {
             size_t pos = lx->i;
+            if (lx->i + 1 < len && src[lx->i + 1] == '>') {
+                lx->i += 2;
+                if (lex_push(lx, T_REDIR_BOTH, NULL, 0, pos, lx->i) != 0) {
+                    return -1;
+                }
+                continue;
+            }
             if (lx->i + 1 < len && src[lx->i + 1] == '&') {
                 lx->i += 2;
                 if (lex_push(lx, T_AND, NULL, 0, pos, lx->i) != 0) {
@@ -484,6 +495,21 @@ static int lex_all(struct lexer *lx)
             lx->i++;
             if (lex_push(lx, T_AMP, NULL, 0, pos, lx->i) != 0) {
                 return -1;
+            }
+            continue;
+        }
+        if (c == '2' && lx->i + 1 < len && src[lx->i + 1] == '>') {
+            size_t pos = lx->i;
+            if (lx->i + 3 < len && src[lx->i + 2] == '&' &&
+                src[lx->i + 3] == '1') {
+                lx->i += 4;
+                if (lex_push(lx, T_REDIR_ERR_TO_OUT, NULL, 0, pos, lx->i) != 0) return -1;
+            } else if (lx->i + 2 < len && src[lx->i + 2] == '>') {
+                lx->i += 3;
+                if (lex_push(lx, T_REDIR_ERR_APPEND, NULL, 0, pos, lx->i) != 0) return -1;
+            } else {
+                lx->i += 2;
+                if (lex_push(lx, T_REDIR_ERR, NULL, 0, pos, lx->i) != 0) return -1;
             }
             continue;
         }
@@ -887,14 +913,20 @@ static struct zb_node *parse_simple(struct parser *p)
         }
         if (t->type == T_REDIR_OUT || t->type == T_REDIR_APPEND ||
             t->type == T_REDIR_IN || t->type == T_HERESTRING ||
-            t->type == T_HEREDOC) {
+            t->type == T_HEREDOC || t->type == T_REDIR_ERR ||
+            t->type == T_REDIR_ERR_APPEND || t->type == T_REDIR_ERR_TO_OUT ||
+            t->type == T_REDIR_BOTH) {
             int rtype = ZB_REDIR_OUT;
             if (t->type == T_REDIR_APPEND) rtype = ZB_REDIR_APPEND;
             if (t->type == T_REDIR_IN) rtype = ZB_REDIR_IN;
             if (t->type == T_HERESTRING) rtype = ZB_REDIR_HERESTR;
             if (t->type == T_HEREDOC) rtype = ZB_REDIR_HEREDOC;
+            if (t->type == T_REDIR_ERR) rtype = ZB_REDIR_ERR;
+            if (t->type == T_REDIR_ERR_APPEND) rtype = ZB_REDIR_ERR_APPEND;
+            if (t->type == T_REDIR_ERR_TO_OUT) rtype = ZB_REDIR_ERR_TO_OUT;
+            if (t->type == T_REDIR_BOTH) rtype = ZB_REDIR_BOTH;
             advance(p);
-            if (peek(p)->type != T_WORD) {
+            if (rtype != ZB_REDIR_ERR_TO_OUT && peek(p)->type != T_WORD) {
                 if (peek(p)->type == T_EOF) {
                     p_error(p, 1, "missing redirection target");
                 } else {
@@ -903,7 +935,7 @@ static struct zb_node *parse_simple(struct parser *p)
                 wvec_free(&wv);
                 return NULL;
             }
-            struct token *wt = advance(p);
+            struct token *wt = rtype == ZB_REDIR_ERR_TO_OUT ? NULL : advance(p);
             struct zb_redir *r =
                 (struct zb_redir *)zb_arena_alloc(p->arena, sizeof(*r));
             if (r == NULL) {
@@ -913,8 +945,8 @@ static struct zb_node *parse_simple(struct parser *p)
             }
             memset(r, 0, sizeof(*r));
             r->type = rtype;
-            r->word = wt->text;
-            r->quoted = wt->quoted;
+            r->word = wt != NULL ? wt->text : NULL;
+            r->quoted = wt != NULL ? wt->quoted : 0;
             *rtail = r;
             rtail = &r->next;
             nredirs++;

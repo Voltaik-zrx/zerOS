@@ -269,7 +269,11 @@ enum {
     ZB_REDIR_APPEND,
     ZB_REDIR_IN,
     ZB_REDIR_HERESTR,
-    ZB_REDIR_HEREDOC
+    ZB_REDIR_HEREDOC,
+    ZB_REDIR_ERR,
+    ZB_REDIR_ERR_APPEND,
+    ZB_REDIR_ERR_TO_OUT,
+    ZB_REDIR_BOTH
 };
 
 struct zb_redir {

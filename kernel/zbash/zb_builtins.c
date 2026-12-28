@@ -256,9 +256,9 @@ static int printf_format(const char *fmt, int argc, char **argv, int *argi)
                 if (arg[0] == '\0') {
                     v = 0;
                 } else if (!zb_parse_int(arg, &v)) {
-                    console_puts("zbash: printf: ");
-                    console_puts(arg);
-                    console_puts(": invalid number\n");
+                    console_puterrs("zbash: printf: ");
+                    console_puterrs(arg);
+                    console_puterrs(": invalid number\n");
                     errors = 1;
                     v = 0;
                 }
@@ -299,7 +299,7 @@ static int printf_format(const char *fmt, int argc, char **argv, int *argi)
 static int b_printf(int argc, char **argv)
 {
     if (argc < 2) {
-        console_puts("bash: printf: usage: printf format [arguments]\n");
+        console_puterrs("bash: printf: usage: printf format [arguments]\n");
         return 2;
     }
     int errors = 0;
@@ -454,7 +454,7 @@ static int b_test(struct zbash *sh, int argc, char **argv, int bracket)
 
     if (bracket) {
         if (argc < 2 || strcmp(argv[argc - 1], "]") != 0) {
-            console_puts("bash: [: missing `]'\n");
+            console_puterrs("bash: [: missing `]'\n");
             return 2;
         }
         t.argc = argc - 1;
@@ -464,7 +464,7 @@ static int b_test(struct zbash *sh, int argc, char **argv, int bracket)
     }
     int v = t_or(&t);
     if (t.err || t.i != t.argc) {
-        console_puts("bash: test: syntax error\n");
+        console_puterrs("bash: test: syntax error\n");
         return 2;
     }
     return v ? 0 : 1;
@@ -487,14 +487,14 @@ static int b_set(struct zbash *sh, int argc, char **argv)
     }
     if (strcmp(argv[1], "--") == 0) {
         if (zb_pos_set(sh, argc - 2, &argv[2]) != 0) {
-            console_puts("bash: set: out of memory\n");
+            console_puterrs("bash: set: out of memory\n");
             return 1;
         }
         return 0;
     }
-    console_puts("bash: set: unsupported option: ");
-    console_puts(argv[1]);
-    console_putc('\n');
+    console_puterrs("bash: set: unsupported option: ");
+    console_puterrs(argv[1]);
+    console_puterrc('\n');
     return 2;
 }
 
@@ -507,9 +507,9 @@ static int b_unset(struct zbash *sh, int argc, char **argv)
     }
     for (; i < argc; i++) {
         if (!zb_is_name_start(argv[i][0])) {
-            console_puts("bash: unset: not a valid identifier: ");
-            console_puts(argv[i]);
-            console_putc('\n');
+            console_puterrs("bash: unset: not a valid identifier: ");
+            console_puterrs(argv[i]);
+            console_puterrc('\n');
             status = 1;
             continue;
         }
@@ -560,7 +560,7 @@ static int b_export(struct zbash *sh, int argc, char **argv)
         }
         if (eq != NULL) {
             if (zb_var_set(sh, name, eq + 1) != 0) {
-                console_puts("bash: export: out of memory\n");
+                console_puterrs("bash: export: out of memory\n");
                 return 1;
             }
         }
@@ -703,7 +703,7 @@ static int b_shift(struct zbash *sh, int argc, char **argv)
     if (argc > 1) {
         int64_t v;
         if (!zb_parse_int(argv[1], &v) || v < 0) {
-            console_puts("bash: shift: numeric argument required\n");
+            console_puterrs("bash: shift: numeric argument required\n");
             return 1;
         }
         n = (int)v;
@@ -740,7 +740,7 @@ static int b_exit(struct zbash *sh, int argc, char **argv)
     int st = sh->last_status;
     if (argc > 1) {
         if (parse_status_arg(argv[1], &st) != 0) {
-            console_puts("bash: exit: numeric argument required\n");
+            console_puterrs("bash: exit: numeric argument required\n");
             st = 2;
         }
     }
@@ -754,13 +754,13 @@ static int b_exit(struct zbash *sh, int argc, char **argv)
 static int b_return(struct zbash *sh, int argc, char **argv)
 {
     if (sh->function_depth == 0 && sh->source_depth == 0) {
-        console_puts("bash: return: can only `return' from a function or sourced script\n");
+        console_puterrs("bash: return: can only `return' from a function or sourced script\n");
         return 1;
     }
     int st = sh->last_status;
     if (argc > 1) {
         if (parse_status_arg(argv[1], &st) != 0) {
-            console_puts("bash: return: numeric argument required\n");
+            console_puterrs("bash: return: numeric argument required\n");
             st = 2;
         }
     }
@@ -777,7 +777,7 @@ static int b_break_continue(struct zbash *sh, int argc, char **argv, int flow)
     if (argc > 1) {
         int64_t v;
         if (!zb_parse_int(argv[1], &v) || v < 1) {
-            console_puts("bash: break/continue: positive numeric argument required\n");
+            console_puterrs("bash: break/continue: positive numeric argument required\n");
             return 1;
         }
         level = (int)v;
@@ -792,7 +792,7 @@ static int b_break_continue(struct zbash *sh, int argc, char **argv, int flow)
 static int b_local(struct zbash *sh, int argc, char **argv)
 {
     if (sh->frame == NULL) {
-        console_puts("bash: local: can only be used in a function\n");
+        console_puterrs("bash: local: can only be used in a function\n");
         return 1;
     }
     int status = 0;
@@ -815,7 +815,7 @@ static int b_local(struct zbash *sh, int argc, char **argv)
         name[nlen] = '\0';
         const char *val = eq != NULL ? eq + 1 : "";
         if (zb_local_set(sh, name, val) != 0) {
-            console_puts("bash: local: out of memory\n");
+            console_puterrs("bash: local: out of memory\n");
             return 1;
         }
     }
@@ -835,13 +835,13 @@ static int b_eval(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
     if (src.oom) {
         zb_buf_free(&src);
-        console_puts("bash: eval: out of memory\n");
+        console_puterrs("bash: eval: out of memory\n");
         return 1;
     }
     int rc = zb_eval_ctx(sh, zb_buf_cstr(&src), ctx, NULL);
     zb_buf_free(&src);
     if (rc == ZBASH_INCOMPLETE) {
-        console_puts("bash: eval: unexpected end of input\n");
+        console_puterrs("bash: eval: unexpected end of input\n");
         sh->last_status = 2;
         return 2;
     }
@@ -854,7 +854,7 @@ static int b_eval(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 static int b_source(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
 {
     if (argc < 2) {
-        console_puts("bash: source: filename argument required\n");
+        console_puterrs("bash: source: filename argument required\n");
         return 2;
     }
     char *src = NULL;
@@ -862,14 +862,14 @@ static int b_source(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     int is_dir = 0;
     int frc = zb_input_read(sh, argv[1], &src, &src_len, &is_dir);
     if (frc != 0) {
-        console_puts("bash: ");
-        console_puts(argv[1]);
+        console_puterrs("bash: ");
+        console_puterrs(argv[1]);
         if (frc == -2) {
-            console_puts(": Is a directory\n");
+            console_puterrs(": Is a directory\n");
         } else if (frc == -3) {
-            console_puts(": out of memory\n");
+            console_puterrs(": out of memory\n");
         } else {
-            console_puts(": No such file\n");
+            console_puterrs(": No such file\n");
         }
         return 1;
     }
@@ -882,7 +882,7 @@ static int b_source(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         zb_clear_flow(sh);
     }
     if (rc == ZBASH_INCOMPLETE) {
-        console_puts("bash: source: unexpected end of input\n");
+        console_puterrs("bash: source: unexpected end of input\n");
         st = 2;
     } else if (rc != ZBASH_OK) {
         st = 2;
@@ -901,9 +901,9 @@ static int b_pwd(struct zbash *sh, int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-P") != 0 && strcmp(argv[i], "-L") != 0) {
-            console_puts("bash: pwd: invalid option: ");
-            console_puts(argv[i]);
-            console_putc('\n');
+            console_puterrs("bash: pwd: invalid option: ");
+            console_puterrs(argv[i]);
+            console_puterrc('\n');
             return 2;
         }
     }
@@ -919,7 +919,7 @@ static int b_cd(struct zbash *sh, int argc, char **argv)
         i++;
     }
     if (argc - i > 1) {
-        console_puts("bash: cd: too many arguments\n");
+        console_puterrs("bash: cd: too many arguments\n");
         return 1;
     }
 
@@ -932,7 +932,7 @@ static int b_cd(struct zbash *sh, int argc, char **argv)
     } else if (strcmp(argv[i], "-") == 0) {
         const char *old = zb_var_get(sh, "OLDPWD");
         if (old == NULL || old[0] == '\0') {
-            console_puts("bash: cd: OLDPWD not set\n");
+            console_puterrs("bash: cd: OLDPWD not set\n");
             return 1;
         }
         target = old;
@@ -943,23 +943,23 @@ static int b_cd(struct zbash *sh, int argc, char **argv)
 
     char resolved[ZEROS_PATH_MAX];
     if (zb_path_resolve(sh, target, resolved, sizeof(resolved)) != 0) {
-        console_puts("bash: cd: ");
-        console_puts(target);
-        console_puts(": File name too long\n");
+        console_puterrs("bash: cd: ");
+        console_puterrs(target);
+        console_puterrs(": File name too long\n");
         return 1;
     }
 
     enum zb_path_kind kind = zb_path_kind_abs(sh, resolved);
     if (kind == ZB_PATH_NONE) {
-        console_puts("bash: cd: ");
-        console_puts(target);
-        console_puts(": No such file or directory\n");
+        console_puterrs("bash: cd: ");
+        console_puterrs(target);
+        console_puterrs(": No such file or directory\n");
         return 1;
     }
     if (kind != ZB_PATH_RAM_DIR && kind != ZB_PATH_VFS_DIR) {
-        console_puts("bash: cd: ");
-        console_puts(target);
-        console_puts(": Not a directory\n");
+        console_puterrs("bash: cd: ");
+        console_puterrs(target);
+        console_puterrs(": Not a directory\n");
         return 1;
     }
 
@@ -1005,12 +1005,12 @@ static const char *fs_error_text(int rc)
 
 static void fs_report(const char *prefix, const char *arg, int rc)
 {
-    console_puts(prefix);
-    console_putc('\'');
-    console_puts(arg);
-    console_puts("': ");
-    console_puts(fs_error_text(rc));
-    console_putc('\n');
+    console_puterrs(prefix);
+    console_puterrc('\'');
+    console_puterrs(arg);
+    console_puterrs("': ");
+    console_puterrs(fs_error_text(rc));
+    console_puterrc('\n');
 }
 
 static int b_mkdir(struct zbash *sh, int argc, char **argv)
@@ -1027,16 +1027,16 @@ static int b_mkdir(struct zbash *sh, int argc, char **argv)
             if (c == 'p') {
                 parents = 1;
             } else {
-                console_puts("mkdir: invalid option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("mkdir: invalid option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 1;
             }
         }
         i++;
     }
     if (i >= argc) {
-        console_puts("mkdir: missing operand\n");
+        console_puterrs("mkdir: missing operand\n");
         return 1;
     }
     int status = 0;
@@ -1057,7 +1057,7 @@ static int b_rmdir(struct zbash *sh, int argc, char **argv)
         i++;
     }
     if (i >= argc) {
-        console_puts("rmdir: missing operand\n");
+        console_puterrs("rmdir: missing operand\n");
         return 1;
     }
     int status = 0;
@@ -1088,9 +1088,9 @@ static int b_rm(struct zbash *sh, int argc, char **argv)
             } else if (c == 'f') {
                 force = 1;
             } else {
-                console_puts("rm: invalid option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("rm: invalid option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 1;
             }
         }
@@ -1098,7 +1098,7 @@ static int b_rm(struct zbash *sh, int argc, char **argv)
     }
     if (i >= argc) {
         if (!force) {
-            console_puts("rm: missing operand\n");
+            console_puterrs("rm: missing operand\n");
             return 1;
         }
         return 0;
@@ -1124,7 +1124,7 @@ static int b_touch(struct zbash *sh, int argc, char **argv)
         i++;
     }
     if (i >= argc) {
-        console_puts("touch: missing operand\n");
+        console_puterrs("touch: missing operand\n");
         return 1;
     }
     int status = 0;
@@ -1152,16 +1152,16 @@ static int b_cp(struct zbash *sh, int argc, char **argv)
             if (c == 'r' || c == 'R') {
                 recursive = 1;
             } else {
-                console_puts("cp: invalid option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("cp: invalid option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 1;
             }
         }
         i++;
     }
     if (argc - i < 2) {
-        console_puts("cp: missing destination file operand\n");
+        console_puterrs("cp: missing destination file operand\n");
         return 1;
     }
     const char *dst = argv[argc - 1];
@@ -1172,9 +1172,9 @@ static int b_cp(struct zbash *sh, int argc, char **argv)
     int dst_is_dir = (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR);
     int nsrc = argc - i - 1;
     if (nsrc > 1 && !dst_is_dir) {
-        console_puts("cp: target '");
-        console_puts(dst);
-        console_puts("' is not a directory\n");
+        console_puterrs("cp: target '");
+        console_puterrs(dst);
+        console_puterrs("' is not a directory\n");
         return 1;
     }
     int status = 0;
@@ -1186,27 +1186,27 @@ static int b_cp(struct zbash *sh, int argc, char **argv)
         }
         status = 1;
         if (rc == ZB_FS_ERR_NOTFOUND) {
-            console_puts("cp: cannot stat '");
-            console_puts(src);
-            console_puts("': No such file or directory\n");
+            console_puterrs("cp: cannot stat '");
+            console_puterrs(src);
+            console_puterrs("': No such file or directory\n");
         } else if (rc == ZB_FS_ERR_NEED_R) {
-            console_puts("cp: -r not specified; omitting directory '");
-            console_puts(src);
-            console_puts("'\n");
+            console_puterrs("cp: -r not specified; omitting directory '");
+            console_puterrs(src);
+            console_puterrs("'\n");
         } else if (rc == ZB_FS_ERR_SAME) {
-            console_puts("cp: '");
-            console_puts(src);
-            console_puts("' and '");
-            console_puts(dst);
-            console_puts("' are the same file\n");
+            console_puterrs("cp: '");
+            console_puterrs(src);
+            console_puterrs("' and '");
+            console_puterrs(dst);
+            console_puterrs("' are the same file\n");
         } else {
-            console_puts("cp: cannot copy '");
-            console_puts(src);
-            console_puts("' to '");
-            console_puts(dst);
-            console_puts("': ");
-            console_puts(fs_error_text(rc));
-            console_putc('\n');
+            console_puterrs("cp: cannot copy '");
+            console_puterrs(src);
+            console_puterrs("' to '");
+            console_puterrs(dst);
+            console_puterrs("': ");
+            console_puterrs(fs_error_text(rc));
+            console_puterrc('\n');
         }
     }
     return status;
@@ -1220,13 +1220,13 @@ static int b_mv(struct zbash *sh, int argc, char **argv)
             i++;
             break;
         }
-        console_puts("mv: invalid option: -");
-        console_putc(argv[i][1]);
-        console_putc('\n');
+        console_puterrs("mv: invalid option: -");
+        console_puterrc(argv[i][1]);
+        console_puterrc('\n');
         return 1;
     }
     if (argc - i < 2) {
-        console_puts("mv: missing destination file operand\n");
+        console_puterrs("mv: missing destination file operand\n");
         return 1;
     }
     const char *dst = argv[argc - 1];
@@ -1237,9 +1237,9 @@ static int b_mv(struct zbash *sh, int argc, char **argv)
     int dst_is_dir = (dkind == ZB_PATH_RAM_DIR || dkind == ZB_PATH_VFS_DIR);
     int nsrc = argc - i - 1;
     if (nsrc > 1 && !dst_is_dir) {
-        console_puts("mv: target '");
-        console_puts(dst);
-        console_puts("' is not a directory\n");
+        console_puterrs("mv: target '");
+        console_puterrs(dst);
+        console_puterrs("' is not a directory\n");
         return 1;
     }
     int status = 0;
@@ -1251,23 +1251,23 @@ static int b_mv(struct zbash *sh, int argc, char **argv)
         }
         status = 1;
         if (rc == ZB_FS_ERR_NOTFOUND) {
-            console_puts("mv: cannot stat '");
-            console_puts(src);
-            console_puts("': No such file or directory\n");
+            console_puterrs("mv: cannot stat '");
+            console_puterrs(src);
+            console_puterrs("': No such file or directory\n");
         } else if (rc == ZB_FS_ERR_SAME) {
-            console_puts("mv: '");
-            console_puts(src);
-            console_puts("' and '");
-            console_puts(dst);
-            console_puts("' are the same file\n");
+            console_puterrs("mv: '");
+            console_puterrs(src);
+            console_puterrs("' and '");
+            console_puterrs(dst);
+            console_puterrs("' are the same file\n");
         } else {
-            console_puts("mv: cannot move '");
-            console_puts(src);
-            console_puts("' to '");
-            console_puts(dst);
-            console_puts("': ");
-            console_puts(fs_error_text(rc));
-            console_putc('\n');
+            console_puterrs("mv: cannot move '");
+            console_puterrs(src);
+            console_puterrs("' to '");
+            console_puterrs(dst);
+            console_puterrs("': ");
+            console_puterrs(fs_error_text(rc));
+            console_puterrc('\n');
         }
     }
     return status;

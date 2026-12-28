@@ -40,6 +40,12 @@ fi
     sleep 0.20
     printf '%s\n' 'echo heredoc-literal=$line'
     sleep 0.15
+    printf '%s\n' 'unknown-test-command 2> /redir-errors; unknown-test-command 2>> /redir-errors; echo err-lines=$(wc -l < /redir-errors); cat /redir-errors'
+    sleep 0.20
+    printf '%s\n' 'echo merged &> /redir-merged; echo merged-file=$(cat /redir-merged)'
+    sleep 0.20
+    printf '%s\n' 'unknown-test-command 2>&1 > /redir-snapshot; echo snapshot-bytes=$(wc -c < /redir-snapshot); rm /redir-errors /redir-merged /redir-snapshot'
+    sleep 0.20
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -300,6 +306,10 @@ check_line "z:007"
 check_line "here=here string"
 check_line "heredoc=hello ZerOS"
 check_line "heredoc-literal=\$name"
+check_line "err-lines=2"
+check_line "merged-file=merged"
+check_line "snapshot-bytes=0"
+check_line "zbash: unknown-test-command: command not found"
 check_line "AA"
 check_line "CC"
 check "src=ok"

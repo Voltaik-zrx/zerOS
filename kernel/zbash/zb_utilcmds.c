@@ -55,14 +55,14 @@ static int stream_from_arg(struct zbash *sh, const char *name, struct stream *st
     int is_dir = 0;
     int rc = zb_input_read(sh, name, &data, &len, &is_dir);
     if (rc != 0) {
-        console_puts("zbash: ");
-        console_puts(name);
+        console_puterrs("zbash: ");
+        console_puterrs(name);
         if (rc == -2) {
-            console_puts(": Is a directory\n");
+            console_puterrs(": Is a directory\n");
         } else if (rc == -3) {
-            console_puts(": out of memory\n");
+            console_puterrs(": out of memory\n");
         } else {
-            console_puts(": No such file or directory\n");
+            console_puterrs(": No such file or directory\n");
         }
         return -1;
     }
@@ -134,9 +134,9 @@ static int u_tee(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         first_file++;
     }
     if (first_file < argc && argv[first_file][0] == '-') {
-        console_puts("zbash: tee: unsupported option: ");
-        console_puts(argv[first_file]);
-        console_putc('\n');
+        console_puterrs("zbash: tee: unsupported option: ");
+        console_puterrs(argv[first_file]);
+        console_puterrc('\n');
         return 1;
     }
 
@@ -145,16 +145,16 @@ static int u_tee(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     int status = 0;
     for (int i = first_file; i < argc; i++) {
         if (nfiles >= (int)ARRAY_SIZE(files)) {
-            console_puts("zbash: tee: too many output files\n");
+            console_puterrs("zbash: tee: too many output files\n");
             status = 1;
             break;
         }
         struct zb_ramfile *file = NULL;
         int rc = zb_file_open(sh, argv[i], !append, &file);
         if (rc != ZB_FS_OK || file == NULL) {
-            console_puts("zbash: tee: cannot open '");
-            console_puts(argv[i]);
-            console_puts("' for writing\n");
+            console_puterrs("zbash: tee: cannot open '");
+            console_puterrs(argv[i]);
+            console_puterrs("' for writing\n");
             status = 1;
             continue;
         }
@@ -225,9 +225,9 @@ static int u_wc(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
             else if (argv[i][j] == 'c') show_c = 1;
             else if (argv[i][j] == 'm') show_c = 1;
             else {
-                console_puts("zbash: wc: unsupported option: -");
-                console_putc(argv[i][j]);
-                console_putc('\n');
+                console_puterrs("zbash: wc: unsupported option: -");
+                console_puterrc(argv[i][j]);
+                console_puterrc('\n');
                 return 1;
             }
         }
@@ -335,7 +335,7 @@ static int u_tr(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         i++;
     }
     if (i >= argc || (!del && i + 1 >= argc)) {
-        console_puts("zbash: tr: usage: tr [-d] set1 [set2]\n");
+        console_puterrs("zbash: tr: usage: tr [-d] set1 [set2]\n");
         return 1;
     }
     char set1[256];
@@ -557,16 +557,16 @@ static int u_grep(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
             else if (c == 'i') ignore_case = 1;
             else if (c == 'n') number = 1;
             else {
-                console_puts("zbash: grep: unsupported option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("zbash: grep: unsupported option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 2;
             }
         }
         i++;
     }
     if (i >= argc) {
-        console_puts("zbash: grep: usage: grep [options] pattern [file...]\n");
+        console_puterrs("zbash: grep: usage: grep [options] pattern [file...]\n");
         return 2;
     }
     const char *pat = argv[i++];
@@ -631,7 +631,7 @@ static int u_head(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
         int64_t v;
         if (!zb_parse_int(argv[i + 1], &v) || v < 0) {
-            console_puts("zbash: head: invalid line count\n");
+            console_puterrs("zbash: head: invalid line count\n");
             return 1;
         }
         n = (int)v;
@@ -808,7 +808,7 @@ static int u_tail(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     if (i < argc && strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
         int64_t v;
         if (!zb_parse_int(argv[i + 1], &v) || v < 0) {
-            console_puts("tail: invalid line count\n");
+            console_puterrs("tail: invalid line count\n");
             return 1;
         }
         n = (int)v;
@@ -866,9 +866,9 @@ static int u_sort(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
             else if (c == 'u') unique = 1;
             else if (c == 'n') numeric = 1;
             else {
-                console_puts("sort: invalid option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("sort: invalid option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 2;
             }
         }
@@ -886,7 +886,7 @@ static int u_sort(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     struct u_line *lines = NULL;
     size_t n = 0;
     if (u_split_lines(st.data, st.len, &lines, &n) != 0) {
-        console_puts("sort: out of memory\n");
+        console_puterrs("sort: out of memory\n");
         stream_release(&st);
         return 1;
     }
@@ -894,7 +894,7 @@ static int u_sort(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         struct u_line *tmp = (struct u_line *)kmalloc(n * sizeof(*tmp));
         if (tmp == NULL) {
             kfree(lines);
-            console_puts("sort: out of memory\n");
+            console_puterrs("sort: out of memory\n");
             stream_release(&st);
             return 1;
         }
@@ -936,7 +936,7 @@ static int u_uniq(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     struct u_line *lines = NULL;
     size_t n = 0;
     if (u_split_lines(st.data, st.len, &lines, &n) != 0) {
-        console_puts("uniq: out of memory\n");
+        console_puterrs("uniq: out of memory\n");
         stream_release(&st);
         return 1;
     }
@@ -1264,9 +1264,9 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
             else if (c == '1') { /* one entry per line is already the format */ }
             else if (c == 'F') markdirs = 1;
             else {
-                console_puts("ls: invalid option: -");
-                console_putc(c);
-                console_putc('\n');
+                console_puterrs("ls: invalid option: -");
+                console_puterrc(c);
+                console_puterrc('\n');
                 return 2;
             }
         }
@@ -1281,9 +1281,9 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         const char *arg = (nops == 0) ? "." : argv[k];
         char resolved[ZEROS_PATH_MAX];
         if (zb_path_resolve(sh, arg, resolved, sizeof(resolved)) != 0) {
-            console_puts("ls: cannot access '");
-            console_puts(arg);
-            console_puts("': File name too long\n");
+            console_puterrs("ls: cannot access '");
+            console_puterrs(arg);
+            console_puterrs("': File name too long\n");
             status = 1;
             continue;
         }
@@ -1318,9 +1318,9 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
             size = node->size;
         }
         if (!exists) {
-            console_puts("ls: cannot access '");
-            console_puts(arg);
-            console_puts("': No such file or directory\n");
+            console_puterrs("ls: cannot access '");
+            console_puterrs(arg);
+            console_puterrs("': No such file or directory\n");
             status = 1;
             continue;
         }

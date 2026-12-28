@@ -165,13 +165,13 @@ static struct zb_func *clone_funcs(const struct zb_func *src)
 
 static void cmd_error(const char *cmd, const char *msg)
 {
-    console_puts("zbash: ");
+    console_puterrs("zbash: ");
     if (cmd != NULL) {
-        console_puts(cmd);
-        console_puts(": ");
+        console_puterrs(cmd);
+        console_puterrs(": ");
     }
-    console_puts(msg);
-    console_puts("\n");
+    console_puterrs(msg);
+    console_puterrs("\n");
 }
 
 static int node_status(struct zbash *sh, int status)
@@ -341,6 +341,7 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
     int ntemp = 0;
     int status = 0;
     int saved_sinks = 0;
+    int saved_err_sinks = 0;
     const char *saved_in = ctx->in;
     size_t saved_in_len = ctx->in_len;
     size_t saved_in_pos = ctx->in_pos;
@@ -410,6 +411,11 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
 
     /* Set up redirections before running the command. */
     for (struct zb_redir *r = n->redirs; r != NULL; r = r->next) {
+        if (r->type == ZB_REDIR_ERR_TO_OUT) {
+            console_dup_out_to_err();
+            saved_err_sinks++;
+            continue;
+        }
         if (r->type == ZB_REDIR_HEREDOC) {
             char *data = NULL;
             size_t len = 0;
@@ -475,14 +481,14 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
                 int is_dir = 0;
                 int rc = zb_input_read(sh, name, &data, &len, &is_dir);
                 if (rc != 0) {
-                    console_puts("zbash: ");
-                    console_puts(name);
+                    console_puterrs("zbash: ");
+                    console_puterrs(name);
                     if (rc == -2) {
-                        console_puts(": Is a directory\n");
+                        console_puterrs(": Is a directory\n");
                     } else if (rc == -3) {
-                        console_puts(": out of memory\n");
+                        console_puterrs(": out of memory\n");
                     } else {
-                        console_puts(": No such file\n");
+                        console_puterrs(": No such file\n");
                     }
                     zb_buf_free(&fname);
                     status = 1;
@@ -498,28 +504,40 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
             }
         } else {
             struct zb_ramfile *f = NULL;
-            int frc = zb_file_open(sh, name, r->type == ZB_REDIR_OUT, &f);
+            int truncate = r->type == ZB_REDIR_OUT || r->type == ZB_REDIR_ERR ||
+                           r->type == ZB_REDIR_BOTH;
+            int frc = zb_file_open(sh, name, truncate, &f);
             if (frc != ZB_FS_OK || f == NULL) {
-                console_puts("zbash: ");
-                console_puts(name);
-                console_puts(": ");
+                console_puterrs("zbash: ");
+                console_puterrs(name);
+                console_puterrs(": ");
                 if (frc == ZB_FS_ERR_ISDIR) {
-                    console_puts("Is a directory\n");
+                    console_puterrs("Is a directory\n");
                 } else if (frc == ZB_FS_ERR_NOTFOUND) {
-                    console_puts("No such file or directory\n");
+                    console_puterrs("No such file or directory\n");
                 } else if (frc == ZB_FS_ERR_NOTDIR) {
-                    console_puts("Not a directory\n");
+                    console_puterrs("Not a directory\n");
                 } else if (frc == ZB_FS_ERR_NOMEM) {
-                    console_puts("out of memory\n");
+                    console_puterrs("out of memory\n");
                 } else {
-                    console_puts("Invalid argument\n");
+                    console_puterrs("Invalid argument\n");
                 }
                 zb_buf_free(&fname);
                 status = 1;
                 goto cleanup;
             }
-            console_push_sink(file_sink, f);
-            saved_sinks++;
+            if (r->type == ZB_REDIR_ERR || r->type == ZB_REDIR_ERR_APPEND) {
+                console_push_err_sink(file_sink, f);
+                saved_err_sinks++;
+            } else if (r->type == ZB_REDIR_BOTH) {
+                console_push_sink(file_sink, f);
+                saved_sinks++;
+                console_push_err_sink(file_sink, f);
+                saved_err_sinks++;
+            } else {
+                console_push_sink(file_sink, f);
+                saved_sinks++;
+            }
         }
         zb_buf_free(&fname);
     }
@@ -587,6 +605,9 @@ static int exec_simple(struct zbash *sh, struct zb_ctx *ctx,
     }
 
 cleanup:
+    while (saved_err_sinks-- > 0) {
+        console_pop_err_sink();
+    }
     while (saved_sinks-- > 0) {
         console_pop_sink();
     }
@@ -1087,9 +1108,9 @@ int zb_eval_ctx(struct zbash *sh, const char *src, struct zb_ctx *ctx,
     }
     if (rc != ZBASH_OK) {
         if (err[0] != '\0') {
-            console_puts("zbash: ");
-            console_puts(err);
-            console_puts("\n");
+            console_puterrs("zbash: ");
+            console_puterrs(err);
+            console_puterrs("\n");
         }
         zb_arena_free(&arena);
         sh->last_status = 2;
@@ -1144,7 +1165,7 @@ char *zb_capture_source(struct zbash *sh, const char *src, size_t *len,
         if (rc == ZBASH_ERROR && out != NULL) {
             console_puts(out);
         } else if (rc == ZBASH_INCOMPLETE) {
-            console_puts("zbash: unexpected end of input\n");
+            console_puterrs("zbash: unexpected end of input\n");
         }
         if (out != NULL) {
             kfree(out);

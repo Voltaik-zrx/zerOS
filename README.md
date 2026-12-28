@@ -25,6 +25,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
 - **ATA sürücüsü ve disk mount:**
   - `kernel/drivers/ata.c`: primary bus ATA sürücüsü — IDENTIFY (model/sektör sayısı), LBA28 sektör okuma/yazma + FLUSH CACHE, PCI bus-master DMA (IRQ14, hata/zaman aşımında PIO yedeği), MBR/GPT bölüm tablosu ayrıştırma
   - `kernel/drivers/ramdisk.c`: 64 KiB (128 sektör) geçici RAM disk; sektör okuma/yazma API'si ve `/dev/ram0` bayt aygıtı (`O_TRUNC` sıfırlar)
+  - `kernel/drivers/block.c`: 512 baytlık sektör tabanlı blok aygıt katmanı — RAM disk ve ATA disklerini adlandırılmış aygıtlar (`ram0`, `ata0`, `ata1`) olarak kaydeder, sınır denetimli `block_read`/`block_write` sunar
   - Önyüklemede ilk ATA diskin MBR'i taranır, 0x83 (Linux) bölümündeki Zerofs imajı belleğe okunup `/disk` altına bağlanır (`zerofs_mount_first_partition`); disk yoksa atlanır
   - Test diski `scripts/mkdiskimg.py` ile üretilir (MBR + Zerofs imajı) ve QEMU'da primary master olarak bağlanır (`make test` kapsamında)
 - **Süreçler ve kullanıcı alanı:**
@@ -94,7 +95,7 @@ kernel/zbash/               zbash ayrıştırıcı, genişletme, yürütücü, y
 kernel/fs/                  VFS düğüm ağacı, Zerofs imaj ayrıştırıcı, dosya tanımlayıcı nesneleri
 kernel/arch/x86_64/         boot.S, ISR kütükleri, GDT, IDT, PIC, PIT, klavye,
                             seri, VGA, sayfalama
-kernel/drivers/             birleşik konsol (VGA + seri), ATA (DMA/PIO) ve RAM disk sürücüsü
+kernel/drivers/             birleşik konsol (VGA + seri), ATA (DMA/PIO), RAM disk ve blok aygıt katmanı
 kernel/mm/                  PMM (bitmap), VMM (dinamik sayfa tabloları + adres alanları), kheap
 kernel/proc/                görevler, fd/cwd, zamanlayıcı, ELF64 yükleyici, sistem çağrıları
 userland/                   freestanding init/child/sh/cat/ls, crt0, syscall ve mini libc

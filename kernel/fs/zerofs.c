@@ -21,6 +21,7 @@
 #include <zerox/kprintf.h>
 #include <zerox/kheap.h>
 #include <zerox/ata.h>
+#include <zerox/block.h>
 #include <zeros/abi.h>
 #include <zeros/syscall.h>
 
@@ -325,21 +326,23 @@ int zerofs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
     if (part_sectors > DISK_MOUNT_MAX_SECTORS) {
         part_sectors = DISK_MOUNT_MAX_SECTORS;   /* 64 KiB is plenty for now */
     }
+    if (drive < 0 || drive >= ATA_MAX_DRIVES) {
+        return -ZE_INVAL;
+    }
+    char block_name[BLOCK_NAME_MAX] = "ata0";
+    block_name[3] = (char)('0' + drive);
+    struct block_device *bdev = block_find(block_name);
+    if (bdev == NULL) {
+        return -ZE_NOENT;
+    }
     uint8_t *buf = kmalloc(part_sectors * 512u);
     if (buf == NULL) {
         return -ZE_NOMEM;
     }
-    for (uint32_t done = 0; done < part_sectors; ) {
-        uint32_t chunk = part_sectors - done;
-        if (chunk > 32) {
-            chunk = 32;                /* 16 KiB per PIO transfer */
-        }
-        if (ata_read_sectors(drive, part_lba + done, (uint8_t)chunk,
-                             buf + done * 512u) != 0) {
-            kfree(buf);
-            return -ZE_IO;
-        }
-        done += chunk;
+    int read_rc = block_read(bdev, part_lba, part_sectors, buf);
+    if (read_rc != 0) {
+        kfree(buf);
+        return -ZE_IO;
     }
     int rc = zerofs_mount_image(buf, part_sectors * 512u, mountpoint);
     if (rc != 0) {

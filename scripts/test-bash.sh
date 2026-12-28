@@ -167,6 +167,13 @@ fi
     sleep 0.25
     printf '%s\n' 'printf "a\nb\n" | tail; rm /tools/s.txt /tools/t.txt; cd /; rm -r /tools'
     sleep 0.20
+    # tee, proc information devices, and the readable RAM block device.
+    printf '%s\n' 'mkdir -p /tools; printf "tee-one\\ntee-two\\n" | tee /tools/tee.txt | wc -l; cat /tools/tee.txt; printf "tee-three\\n" | tee -a /tools/tee.txt >/dev/null; echo tee-lines=$(wc -l < /tools/tee.txt); rm /tools/tee.txt'
+    sleep 0.25
+    printf '%s\n' '[ $(wc -c < /proc/uptime) -gt 0 ] && grep -q MemTotal /proc/meminfo && grep -q "major minor" /proc/partitions && echo proc-info-ok'
+    sleep 0.20
+    printf '%s\n' 'echo ram0-bytes=$(wc -c < /dev/ram0)'
+    sleep 0.20
     # /dev/null device: writes discarded, reads empty, node permanent.
     printf '%s\n' 'echo hello > /dev/null; echo dn1=$?; [ -e /dev/null ] && [ -f /dev/null ] && echo dn2-exists'
     sleep 0.25
@@ -388,6 +395,11 @@ check_line "tail0-rc=0"
 check_line "tail: invalid line count"
 check_line "sort: invalid option: -q"
 check_line "err-rc=2"
+check_line "tee-one"
+check_line "tee-two"
+check_line "tee-lines=3"
+check_line "proc-info-ok"
+check_line "ram0-bytes=65536"
 check_line "dn1=0"
 check_line "dn2-exists"
 check_line "dn3=0"

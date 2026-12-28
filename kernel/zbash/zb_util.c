@@ -826,7 +826,7 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
             /* Synthetic nodes such as /proc have no backing data or fixed
              * size. Read them through VFS so every terminal utility sees the
              * same generated contents as the read syscall. */
-            const size_t cap = 4096;
+            const size_t cap = ZB_DEVICE_READ_MAX;
             char *buf = (char *)kmalloc(cap + 1);
             if (buf == NULL) return -3;
             size_t used = 0;

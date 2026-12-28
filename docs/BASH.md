@@ -17,7 +17,7 @@
 - `;` ve satır sonuyla komut dizisi; `&&` ve `||` kısa devreli listeler.
 - `!` olumsuzlama; `|` boru hattı (en fazla 32 aşama).
 - `{ ...; }` komut grubu (aynı kabuk durumu), `( ... )` alt kabuk (değişken/fonksiyon/konum değişiklikleri yalıtılır).
-- Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Yazılan dosyalar diskte değil, kabuk belleğinde **RAM dosyası**dır (oturum boyunca yaşar). `/dev/null` cihazı istisnadır: yazımlar atılır, okuma boş döner, düğüm silinemez. Kullanıcı alanı VFS `read` sistem çağrısı `/dev/zero` için istenen uzunlukta sıfır bayt döndürür; zbash dosya yardımcıları bu aygıtı henüz özel olarak ele almaz. Okuma önce RAM dosyasına bakar; yoksa salt okunur VFS'den (`/etc/motd`, `/disk/...` gibi mutlak yollar) okur. `cat`/`ls`/`wc`/`grep`/`head` dosya argümanları, `source`/`.` ve `test -e/-f/-r/-d` aynı RAM+VFS katmanını kullanır.
+- Yönlendirme: `> dosya` (kes ve yaz), `>> dosya` (ekle), `< dosya` (oku). Yazma hâlâ kabuğun oturumluk RAM örtüsüne gider. `/dev/null` yazımı atar. VFS aygıt dosyaları `vfs_read_node()` üzerinden okunur; `/proc/uptime`, `/proc/meminfo`, `/proc/partitions`, `/dev/zero` ve 64 KiB `/dev/ram0` terminal araçlarına görünür. `/dev/ram0` okumaları aygıttan gelir, ancak zbash yönlendirmesi henüz aygıta yazmaz. `cat`/`ls`/`wc`/`grep`/`head` dosya argümanları, `source`/`.` ve `test -e/-f/-r/-d` RAM+VFS ad alanını kullanır.
 - Yollar kabuğun geçerli dizinine (`cwd`, başlangıçta `/`) göre çözülür; `.`, `..` ve tekrarlanan `/` sözcüksel olarak normalize edilir (ör. `cd /etc; cat ../readme.txt` → `/readme.txt`). RAM dosya ve dizin adları kanonik mutlak yoldur; bir RAM dosyası aynı adlı VFS dosyasını gölgeler, VFS dizinini ise gölgeleyemez (`echo x > /etc` hata verir). Yeni RAM dosyaları yalnız var olan bir dizinin (RAM veya VFS) altında oluşturulabilir.
 - Boru aşamaları ve komut ikameleri çıktıyı konsol yakalama yığınıyla toplar; bu nedenle çekirdek komutlarının (`mem`, `uptime` vb.) `kprintf` çıktısı da boruya/redirections girebilir.
 - Yol adı genişletme (globbing): komut sözcüklerinde ve `for` listesinde tırnaksız `*`, `?`, `[...]`/`[!...]` desenleri RAM+VFS katmanındaki `cwd` (veya mutlak/göreli yol bileşenleri) üzerinde sıralı eşleşmelerle değiştirilir (`*.txt`, `d*/`, `/etc/vers*`, `*/*.txt`). Tırnak/kaçış glob karakterini düz tutar (`"*.txt"`, `\*`); nokta ile başlayan adlar ancak desen `.` ile başlarsa eşleşir; eşleşme yoksa sözcük tırnakları kaldırılmış haliyle kalır; sondaki `/` yalnız dizinleri eşleştirir ve korunur. Atama değerleri ve yönlendirme adlarında pathname expansion yapılmaz.
@@ -63,7 +63,7 @@
 - `cp [-r|-R] kaynak... hedef` — dosyaları RAM katmanına kopyalar (kaynak RAM veya salt okunur VFS dosyası olabilir); hedef var olan bir dizinse kaynak taban adıyla içine kopyalanır. `-r`/`-R` dizinleri (VFS ağaçları dahil) özyinelemeli kopyalar, hedef dizinle birleştirir; hedef kaynağın kendisi veya altındaysa hata verir.
 - `mv kaynak... hedef` — yalnız RAM dosya/dizinlerini yeniden adlandırır veya var olan bir hedef dizinin içine taşır; VFS girdileri salt okunur olduğundan taşınamaz (`Read-only file system`). Dosya hedefteki RAM dosyasını değiştirebilir, VFS dosyasının üzerine RAM örtüsü olarak yerleşebilir; dizin hedef alınmışsa hedef boş olmalıdır ve dizin kendi alt ağacına taşınamaz.
 - `shift [n]`, `eval kaynak...`, `source dosya` / `. dosya` (RAM dosyasından).
-- Yardımcılar: `cat`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `tail [-n N]` (varsayılan 10), `sort [-r -u -n]` (birleştirme sıralaması; `-n` satır başındaki sayıya göre), `uniq [-c]` (ardışık eş satırları özetler; önce `sort` kullanın), `ls`.
+- Yardımcılar: `cat`, `tee [-a]`, `wc [-l -w -c]`, `tr [-d] küme1 [küme2]` (`a-z`, `A-Z`, `0-9` aralıkları), `grep [-c -q -v -i -n] desen [dosya...]` (düz alt dize ve `^`/`$` çapaları; tam düzenli ifade değil), `head [-n N]`, `tail [-n N]` (varsayılan 10), `sort [-r -u -n]` (birleştirme sıralaması; `-n` satır başındaki sayıya göre), `uniq [-c]` (ardışık eş satırları özetler; önce `sort` kullanın), `ls`. `tee` varsayılan olarak dosyaları keser; `-a` sona ekler.
 
 ### Çekirdek komutları
 
@@ -82,11 +82,11 @@ Bunlar zbash yerleşiği değildir; çekirdek kabuğunun komut geri çağrısın
 ## Desteklenmeyenler / sınırlar
 
 - Harici ikili/program çalıştırma, süreç, fork/exec, iş kontrolü, arka plan `&`, sinyal/tuzak (`trap`) yok.
-- Yazma için gerçek/kalıcı dosya sistemi yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch`, `cp` ve `mv` yalnız oturumluk RAM katmanına yazar; RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur. VFS salt okunurdur (kök initramfs, `/dev/null` ve `/dev/zero` cihazları, `/disk`), içindeki dosyalar yalnız RAM'e kopyalanabilir; sembolik/sert bağlantı, izin ve zaman damgası korunumu yoktur. Aygıt dosyaları `/dev/null` (zbash yazımı atar, okuma boştur) ve `/dev/zero` (kullanıcı alanı VFS `read` çağrısı sıfır bayt üretir) ile sınırlıdır; zbash yardımcıları `/dev/zero` için henüz sıfır üreten okuma yapmaz. Here-doc `<<`, here-string `<<<`, `2>`, dosya tanımlayıcı kopyalama yok.
+- Yazma için genel VFS entegrasyonu yok: `>`/`>>`, `mkdir`, `rmdir`, `rm`, `touch`, `cp` ve `mv` yalnız oturumluk RAM katmanına yazar; `/dev/ram0` içeriği kullanıcı alanı fd API'siyle paylaşılabilir ama zbash yazımı henüz paylaşılmaz. RAM dosya ve dizinleri VFS'in üzerinde bir örtüdür ve çekirdek yeniden başlayınca kaybolur; sembolik/sert bağlantı, izin ve zaman damgası korunumu yoktur. Henüz `2>`/`2>>`/`2>&1`/`&>`, here-doc `<<`, here-string `<<<` ve fd yönlendirme kopyalama yok.
 - `select`, diziler, `[[ ]]`, takma ad (`alias`), `declare/typeset`, süslü parantez genişletme (`{a,b}`), tilde genişletme (`~`), genişletilmiş glob (`?(...)`, `@(...)`, `**`), `nullglob`/`failglob`/`dotglob` seçenekleri, alt dize/değiştirme dışındaki ileri parametre genişletmeleri (`${x@Q}` vb.) yok.
 - Ters tırnak `` `...` `` yok (yerine `$(...)`).
 - `stderr` ayrı bir kanal değildir; konsol yakalaması `stdout` ile birlikte `stderr`/hata iletilerini de toplar.
-- Komut ikamesi ve boru aşamaları gerçek süreç değil, derin kopyalanmış kabuk durumuyla yalıtılır; büyük çıktılar bellekte tutulur.
+- Komut ikamesi ve boru aşamaları gerçek süreç değil, derin kopyalanmış kabuk durumuyla yalıtılır; yakalama tamponları ve tüm aygıt girdileri için henüz genel üst sınır yok (64 KiB RAM disk girdisi desteklenir).
 - `read` yalnız tek baytlık geri silme destekler; etkileşimli `read` geçmiş/sekme tamamlama sunmaz, en fazla 255 bayt okur.
 - Çekirdek kabuğu tek görevlidir; komutlar çalışırken Ctrl+C kesmesi işlenmez (etkileşimli `read` sırasında Ctrl+C okumayı iptal eder).
 
@@ -102,7 +102,7 @@ kernel/zbash/zb_parse.c        sözcüksel çözümleyici + özyinelemeli iniş 
 kernel/zbash/zb_expand.c       tırnak/genişletme, aritmetik, komut ikamesi, sözcük bölme
 kernel/zbash/zb_exec.c         AST yürütme, borular, alt kabuklar, fonksiyon çağrısı
 kernel/zbash/zb_builtins.c     dil yerleşikleri (echo, printf, test, read, cd, pwd, mkdir, rm, cp, mv, ...)
-kernel/zbash/zb_utilcmds.c     yardımcılar (cat, ls, wc, tr, grep, head, tail, sort, uniq) + tamamlama
+kernel/zbash/zb_utilcmds.c     yardımcılar (cat, tee, ls, wc, tr, grep, head, tail, sort, uniq) + tamamlama
 kernel/shell.c                 satır düzenleyici, geçmiş, sekme tamamlama, çekirdek komutları
 kernel/arch/x86_64/keyboard.c  PS/2 scancode → ASCII/ANSI/Ctrl çevirisi
 ```
@@ -113,4 +113,4 @@ Ayrıştırma ağacı ve sözcükler çağrı başına arena'da tutulur ve iş b
 
 ## Test
 
-`./scripts/test-bash.sh` QEMU'da seri hat üzerinden değişken/aritmetik, `case` ve glob desenleri, `${x#...}`/`${x%...}`/`${x:...}`/`${x/...}`/`${x^^}`/`${!ad}`, `(( ))` aritmetik komutu ve atamalar, C tarzı `for`, `if`, `for`+boru, `while`, fonksiyon/`local`/`return`, RAM dosyası yönlendirme, VFS'den okuma/`source`/`test`, `printf`, `grep`/`tr`, `source`, komut ikamesi, çok satırlı devam istemi, `\` satır devamı, sözdizimi hatası sonrası toparlanma, `cd`/`pwd`/`ls` ve göreli yol çözümleme, RAM dizinleri (`mkdir -p`, `touch`, `rmdir`, `rm -r` ve VFS salt okunurluk sınırları), `cp`/`cp -r`/`mv` (VFS'den RAM'e kopyalama, dizin ağacı kopyalama/taşıma ve hata durumları), yol adı genişletme (globbing: komut/`for` sözcükleri, bileşenli yollar, nokta dosyaları, tırnak/kaçış, eşleşmesiz desen), etkileşimli satır düzenleme/geçmiş/sekme tamamlama ve `read` istemini doğrular. `make test` bu betiği mevcut seri ve PS/2 klavye testlerinin ardından çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.
+`./scripts/test-bash.sh` QEMU seri hattında dil/aritmetik, VFS ve RAM dosya/dizinleri, komut araçları, etkileşimli düzenleme/geçmiş/tamamlama ve `read` davranışını kontrol eder. `tee` ile dosya ve boru çıktısı, `/proc` bilgi düğümleri ve `/dev/ram0` 64 KiB okuması için yeni kontroller betiğe eklendi; bu kontroller henüz çalıştırılmadı. `make test` betiği seri ve PS/2 klavye testlerinden sonra çalıştırır; PS/2 testi ok tuşları/geri silme/geçmiş ile klavye sürücüsünü kapsar.

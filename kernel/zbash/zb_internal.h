@@ -6,6 +6,7 @@
 #include <zeros/syscall.h>
 
 #define ZB_DEVICE_READ_MAX (64u * 1024u)
+#define ZB_CAPTURE_MAX (64u * 1024u)
 
 /* ------------------------------------------------------------------ */
 /* arena: parse-time memory, released in one go                       */

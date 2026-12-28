@@ -377,6 +377,10 @@ int zb_fields_push(struct zb_fields *f, char *s)
 static void capture_sink(void *ud, char c)
 {
     struct zb_buf *b = (struct zb_buf *)ud;
+    if (b->len >= ZB_CAPTURE_MAX) {
+        b->oom = 1;
+        return;
+    }
     zb_buf_putc(b, c);
 }
 

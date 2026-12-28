@@ -1071,6 +1071,7 @@ static void ls_list_dir(struct zbash *sh, struct vfs_node *dir,
         }
     }
     for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (f->vfs_node != NULL) continue;
         const char *base = NULL;
         if (ls_direct_child(f->name, resolved, &base)) {
             ls_add(entries, &n, base, 0, f->len);
@@ -1159,6 +1160,7 @@ int zbash_complete_path(struct zbash *sh, const char *word, char *out,
         }
     }
     for (struct zb_ramfile *f = sh->files; f != NULL; f = f->next) {
+        if (f->vfs_node != NULL) continue;
         const char *child = NULL;
         if (!ls_direct_child(f->name, resolved, &child)) {
             continue;
@@ -1312,7 +1314,7 @@ static int u_ls(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         int exists = 0;
         if (kind == ZB_PATH_RAM_FILE && rf != NULL) {
             exists = 1;
-            size = rf->len;
+            size = rf->vfs_node != NULL ? rf->vfs_node->size : rf->len;
         } else if (kind == ZB_PATH_VFS_FILE && vfs_ok) {
             exists = 1;
             size = node->size;

@@ -773,6 +773,10 @@ void zb_file_clear(struct zb_ramfile *f)
     if (f->dev_null) {
         return;
     }
+    if (f->vfs_node != NULL) {
+        if (vfs_truncate_node(f->vfs_node) == 0) f->vfs_offset = 0;
+        return;
+    }
     f->len = 0;
     if (f->data != NULL) {
         f->data[0] = '\0';
@@ -814,6 +818,31 @@ int zb_input_read(struct zbash *sh, const char *name, char **out, size_t *len,
     size_t n;
     if (kind == ZB_PATH_RAM_FILE) {
         struct zb_ramfile *f = file_find_abs(sh, path);
+        if (f->vfs_node != NULL) {
+            const size_t cap = ZB_DEVICE_READ_MAX;
+            char *buf = (char *)kmalloc(cap + 1);
+            if (buf == NULL) return -3;
+            size_t used = 0;
+            while (used < cap) {
+                size_t chunk = cap - used;
+                if (chunk > 128) chunk = 128;
+                int64_t got = vfs_read_node(f->vfs_node, used, buf + used, chunk);
+                if (got < 0) { kfree(buf); return -1; }
+                if (got == 0) break;
+                used += (size_t)got;
+            }
+            if (used == cap) {
+                char probe;
+                if (vfs_read_node(f->vfs_node, used, &probe, 1) > 0) {
+                    kfree(buf);
+                    return -3;
+                }
+            }
+            buf[used] = '\0';
+            *out = buf;
+            *len = used;
+            return 0;
+        }
         data = (const uint8_t *)(f->data != NULL ? f->data : "");
         n = f->len;
     } else {
@@ -902,7 +931,7 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
     }
     /* Writes to /dev/null are discarded instead of creating a RAM file. */
     static struct zb_ramfile devnull = {
-        "/dev/null", NULL, 0, 0, NULL, 1,
+        "/dev/null", NULL, 0, 0, NULL, 1, NULL, 0,
     };
     if (strcmp(path, "/dev/null") == 0) {
         if (out != NULL) {
@@ -915,6 +944,9 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
         struct zb_ramfile *f = file_find_abs(sh, path);
         if (truncate) {
             zb_file_clear(f);
+        } else if (f->vfs_node != NULL) {
+            f->vfs_offset = f->vfs_node->device == VFS_DEVICE_RAMDISK
+                                ? 0 : f->vfs_node->size;
         }
         if (out != NULL) {
             *out = f;
@@ -923,6 +955,30 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
     }
     if (kind == ZB_PATH_RAM_DIR || kind == ZB_PATH_VFS_DIR) {
         return ZB_FS_ERR_ISDIR;
+    }
+
+    /* Writable VFS nodes are shared with userspace file descriptors. Keep a
+     * shell-side cursor only; all bytes and truncation go through VFS. */
+    struct vfs_node *vnode = NULL;
+    if (vfs_lookup(vfs_root(), path, &vnode) == 0 && vnode != NULL) {
+        if (vnode->type != ZDT_FILE) return ZB_FS_ERR_ISDIR;
+        if (vnode->writable || vnode->device == VFS_DEVICE_NULL) {
+            struct zb_ramfile *f = (struct zb_ramfile *)kzalloc(sizeof(*f));
+            if (f == NULL) return ZB_FS_ERR_NOMEM;
+            f->name = zb_strdup(path);
+            if (f->name == NULL) { kfree(f); return ZB_FS_ERR_NOMEM; }
+            f->vfs_node = vnode;
+            f->dev_null = vnode->device == VFS_DEVICE_NULL;
+            if (truncate && !f->dev_null && vfs_truncate_node(vnode) != 0) {
+                kfree(f->name); kfree(f); return ZB_FS_ERR_ROFS;
+            }
+            f->vfs_offset = vnode->device == VFS_DEVICE_RAMDISK ? 0 : vnode->size;
+            f->next = sh->files;
+            sh->files = f;
+            if (out != NULL) *out = f;
+            return ZB_FS_OK;
+        }
+        return ZB_FS_ERR_ROFS;
     }
 
     /* A new RAM file needs an existing parent directory. Existing VFS files
@@ -939,6 +995,27 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
         return ZB_FS_ERR_NOTDIR;
     }
 
+    struct vfs_node *parent_node = NULL;
+    if (vfs_lookup(vfs_root(), parent, &parent_node) == 0 &&
+        parent_node != NULL && parent_node->writable) {
+        const char *base = NULL;
+        char ignored[ZEROS_PATH_MAX];
+        if (path_split_parent(path, ignored, sizeof(ignored), &base) != 0)
+            return ZB_FS_ERR_INVAL;
+        struct vfs_node *node = vfs_create_file(parent_node, base);
+        if (node == NULL) return ZB_FS_ERR_NOMEM;
+        struct zb_ramfile *f = (struct zb_ramfile *)kzalloc(sizeof(*f));
+        if (f == NULL) return ZB_FS_ERR_NOMEM;
+        f->name = zb_strdup(path);
+        if (f->name == NULL) { kfree(f); return ZB_FS_ERR_NOMEM; }
+        f->vfs_node = node;
+        f->vfs_offset = 0;
+        f->next = sh->files;
+        sh->files = f;
+        if (out != NULL) *out = f;
+        return ZB_FS_OK;
+    }
+
     struct zb_ramfile *f = (struct zb_ramfile *)kmalloc(sizeof(*f));
     if (f == NULL) {
         return ZB_FS_ERR_NOMEM;
@@ -952,6 +1029,8 @@ int zb_file_open(struct zbash *sh, const char *name, int truncate,
     f->len = 0;
     f->cap = 0;
     f->dev_null = 0;
+    f->vfs_node = NULL;
+    f->vfs_offset = 0;
     f->next = sh->files;
     sh->files = f;
     if (out != NULL) {
@@ -1671,6 +1750,12 @@ int zb_mv(struct zbash *sh, const char *src, const char *dst)
 int zb_file_putc(struct zb_ramfile *f, char c)
 {
     if (f->dev_null) {
+        return 0;
+    }
+    if (f->vfs_node != NULL) {
+        int64_t written = vfs_write_node(f->vfs_node, f->vfs_offset, &c, 1);
+        if (written != 1) return -1;
+        f->vfs_offset++;
         return 0;
     }
     if (f->len + 2 > f->cap) {

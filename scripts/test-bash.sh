@@ -46,6 +46,8 @@ fi
     sleep 0.20
     printf '%s\n' 'unknown-test-command 2>&1 > /redir-snapshot; echo snapshot-bytes=$(wc -c < /redir-snapshot); rm /redir-errors /redir-merged /redir-snapshot'
     sleep 0.20
+    printf '%s\n' "printf 'shared-vfs' > /tmp/zbash-vfs-share; echo vfs-shared=\$(cat /tmp/zbash-vfs-share)"
+    sleep 0.20
     printf '%s\n' "printf 'aa\nbb\ncc\n' | grep -v bb | tr a-z A-Z"
     sleep 0.20
     printf '%s\n' "echo 'sourced=ok' > lib.sh; source lib.sh; echo src=\$sourced"
@@ -310,6 +312,7 @@ check_line "err-lines=2"
 check_line "merged-file=merged"
 check_line "snapshot-bytes=0"
 check_line "zbash: unknown-test-command: command not found"
+check_line "vfs-shared=shared-vfs"
 check_line "AA"
 check_line "CC"
 check "src=ok"

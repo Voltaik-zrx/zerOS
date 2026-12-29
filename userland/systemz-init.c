@@ -83,6 +83,9 @@ struct sz_service {
 static struct sz_service services[SZ_MAX_SERVICES];
 static int service_count;
 static int recovery_mode;
+static int recovery_pid;
+static int recovery_pending;
+static unsigned long recovery_at;
 static int persist_available;
 static int log_write_errors;
 static int orphan_reaped;
@@ -1119,6 +1122,41 @@ static void handle_service_exit(struct sz_service *s, int status)
     }
 }
 
+static void schedule_recovery_shell(unsigned long delay_ms)
+{
+    if (recovery_pid > 0 || recovery_pending) {
+        return;
+    }
+    recovery_pending = 1;
+    recovery_at = now_ms() + delay_ms;
+}
+
+static void spawn_recovery_shell(void)
+{
+    recovery_pending = 0;
+    recovery_at = 0;
+    int pid = fork();
+    if (pid < 0) {
+        syslog_line("recovery shell fork failed");
+        return;
+    }
+    if (pid == 0) {
+        /* Keep console fds 0/1/2; drop inherited service pipes and files. */
+        for (int fd = 3; fd < ZEROS_MAX_FDS; fd++) {
+            close(fd);
+        }
+        char *av[2];
+        av[0] = (char *)"systemz-recovery";
+        av[1] = 0;
+        (void)execve("/bin/systemz-recovery", av);
+        const char *msg = "systemz: recovery exec failed\n";
+        (void)write(2, msg, sz_strlen(msg));
+        _exit(127);
+    }
+    recovery_pid = pid;
+    syslog_line("recovery shell started");
+}
+
 static void reap_children(void)
 {
     for (;;) {
@@ -1134,6 +1172,9 @@ static void reap_children(void)
             drain_service_pipe(s);
             close_pipe_fd(s);
             handle_service_exit(s, status);
+        } else if (pid == recovery_pid) {
+            recovery_pid = -1;
+            syslog_line("recovery shell exited");
         } else {
             orphan_reaped++;
         }
@@ -1179,6 +1220,9 @@ static void supervisor_tick(void)
                 syslog_service_event(s, "restarted");
             }
         }
+    }
+    if (recovery_pending && now >= recovery_at) {
+        spawn_recovery_shell();
     }
 }
 
@@ -1462,6 +1506,11 @@ static int handle_request(const struct sz_request *req, struct sz_buf *body)
         sz_buf_puts(body, "SystemZ " SZ_VERSION "\n");
         return 0;
     }
+    if (sz_strcmp(cmd, "recover") == 0) {
+        schedule_recovery_shell(200);
+        sz_buf_puts(body, "recovery shell starting\n");
+        return 0;
+    }
     if (sz_strcmp(cmd, "list") == 0) {
         list_body(body);
         return 0;
@@ -1572,6 +1621,7 @@ static int command_is_privileged(const char *cmd)
            sz_strcmp(cmd, "restart") == 0 ||
            sz_strcmp(cmd, "enable") == 0 ||
            sz_strcmp(cmd, "disable") == 0 ||
+           sz_strcmp(cmd, "recover") == 0 ||
            sz_strcmp(cmd, "reboot") == 0 ||
            sz_strcmp(cmd, "poweroff") == 0;
 }
@@ -1997,6 +2047,7 @@ int main(void)
     } else {
         syslog_line("recovery mode active; services not auto-started");
         console_line("[systemz] recovery mode active", 0, 0);
+        schedule_recovery_shell(200);
     }
     for (;;) {
         supervisor_tick();

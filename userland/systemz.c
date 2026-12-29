@@ -17,7 +17,7 @@ static void usage(void)
 {
     puts("usage: systemz <command> [service]\n");
     puts("  start|stop|restart|status|enable|disable <service>\n");
-    puts("  list\n  version\n  reboot\n  poweroff\n");
+    puts("  list\n  version\n  recover\n  reboot\n  poweroff\n");
 }
 
 static int command_needs_arg(const char *cmd)
@@ -33,6 +33,7 @@ static int command_valid(const char *cmd)
 {
     return command_needs_arg(cmd) || sz_strcmp(cmd, "list") == 0 ||
            sz_strcmp(cmd, "version") == 0 ||
+           sz_strcmp(cmd, "recover") == 0 ||
            sz_strcmp(cmd, "reboot") == 0 || sz_strcmp(cmd, "poweroff") == 0;
 }
 

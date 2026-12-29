@@ -88,6 +88,11 @@ run_qemu() {
     printf 'run ls /run/systemz/notify\n'; sleep 0.4
     printf 'run mount 0 3 /persist2\n'; sleep 0.4
     printf 'run cat /persist2/sz-clean.en\n'; sleep 0.4
+    printf 'run systemz recover\n'; sleep 0.8
+    printf 'list\n'; sleep 0.5
+    printf 'status hello\n'; sleep 0.5
+    printf 'exit\n'; sleep 0.5
+    printf 'run systemz list\n'; sleep 0.5
     printf 'run systemz reboot\n'; sleep 0.8
 ) | run_qemu "$OUT" "${DISK_ARGS[@]}"
 
@@ -293,6 +298,25 @@ if "stale.ready" in notify2:
     raise SystemExit("FAIL: stale notify ready file was not cleaned up")
 has("run ls /run/systemz/notify")
 ok("IPC request files are unlinked and orphan stale files are cleaned")
+
+rec_idx = text.find("run systemz recover")
+if rec_idx < 0:
+    raise SystemExit("FAIL: recovery test command missing")
+resumed_idx = text.find("run systemz list", rec_idx + 1)
+if resumed_idx < 0:
+    raise SystemExit("FAIL: kernel shell did not resume after recovery exit")
+rec = text[rec_idx:resumed_idx]
+if "SystemZ 1.1 recovery shell" not in rec:
+    raise SystemExit("FAIL: recovery shell banner missing")
+if "recovery> " not in rec:
+    raise SystemExit("FAIL: recovery shell prompt missing")
+if "hello RUNNING" not in rec or "service: hello" not in rec or "state: RUNNING" not in rec:
+    raise SystemExit("FAIL: recovery shell list/status commands failed")
+reboot_idx = text.find("run systemz reboot", resumed_idx)
+resumed = text[resumed_idx:reboot_idx if reboot_idx >= 0 else len(text)]
+if "hello RUNNING" not in resumed:
+    raise SystemExit("FAIL: kernel shell did not respond after recovery exit")
+ok("recover starts the root recovery shell and console returns to kernel shell")
 
 has("[systemz] rebooting...")
 ok("systemz reboot requests the PID 1 shell reboot path")

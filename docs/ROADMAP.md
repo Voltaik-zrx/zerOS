@@ -65,7 +65,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Yazılabilir disk dosya sistemi (ZRWFS1: 512 baytlık sektörler, süperblok + 16 girişlik tablo + dosya başına 7 sektörlük sabit yuva; `mount` sihre göre Zerofs/ZRWFS seçer, `O_CREAT`/`O_TRUNC`/append/yazma disk sektörlerine geri yazar; ring-3 mount, kapasite ve yeniden mount kalıcılık testleri)
 - [ ] Dosya sistemi sertleştirme: `unlink`/`rename`, alt dizinler, atomik metadata güncellemesi ve bölüm başına tek yazılabilir mount denetimi
 
-## M3.5 — SystemZ PID 1 init ve servis yöneticisi (ilk sürüm tamamlandı, 2026-12-28)
+## M3.5 — SystemZ PID 1 init ve servis yöneticisi (SystemZ 1.1 tamamlandı, 2026-12-29)
 
 - [x] Kullanıcı alanı PID 1 `systemz-init`: `[Service]` `.service` ayrıştırma/doğrulama, dizinler (`/etc/systemz/services`, `/var/log/systemz`, `/run/systemz/ipc`), `/persist` ZRWFS mount ve kalıcı `sz-<id>.en` enable/disable durumu, servis dizini yoksa kurtarma modu altyapısı
 - [x] Supervisor: STOPPED/STARTING/RUNNING/STOPPING/FAILED, PID/çıkış kodu/sinyal/restart sayacı, `Restart=no|on-failure|always`, 5/30 s restart storm sınırı, 1 s start/stop timeout → SIGKILL, `ExecStop`, `setpgid` süreç grubu, yetim toplama
@@ -74,7 +74,12 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Pipe tabanlı stdout/stderr yakalama, nonblocking pipe read (`ZO_NONBLOCK`), SystemZ kendi logu, 16 KiB log rotasyonu (`.log.old`), log yazma hatasında güvenli devam
 - [x] Çekirdek desteği: `SYS_REBOOT`/`SYS_POWEROFF` (yalnız PID 1), yetimlerin PID 1'e reparent edilmesi, PID 1 süreç görünürlüğü, `/run/systemz/ipc` + `/var/log/systemz` ramfs, `run <name> [args...]`, `systemz` PID 1 boot akışı
 - [x] `scripts/test-systemz.sh` QEMU testleri: PID 1 boot, servis yaşam döngüsü, restart/storm, stop timeout, bağımlılık sırası/hatası, döngü, geçersiz config, IPC bozuk/yetkisiz, log/rotasyon, console akışı, enable/disable persist ve reboot/poweroff
-- [ ] Sıradaki SystemZ adımları: servis başına hazırlık bildirimi/oneshot, kurtarma kabuğu ve kurtarma boot seçeneği, UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kaldırmak), kullanıcı/UID yetki modeli veya imzalı IPC token'ı, kalıcı disk logları ve log boyut kotası, `RestartDelay` üst sınırı/backoff, boot sırasının paralelleştirilmesi
+- [x] SystemZ 1.1 sürümü (`version`/`--version`), IPC `.req`/`.res` temizliği ve sahipsiz/eski dosya TTL süpürmesi, istek sahibi PID/token doğrulaması
+- [x] `User=` ile servis UID düşüşü ve root gerektiren komutlarda (`start`/`stop`/`restart`/`enable`/`disable`/`recover`/`reboot`/`poweroff`) UID tabanlı yetki denetimi; `status`/`list`/`version` herkese açık
+- [x] `Type=notify` readiness protokolü (`/run/systemz/notify/<pid>.ready`, `READY=1`, `notify ready`, timeout `start timeout`) ve `Type=oneshot` / `RemainAfterExit` yaşam döngüsü
+- [x] `systemz-recovery` root kurtarma kabuğu, `systemz recover` IPC komutu, kurtarma modunda otomatik başlatma ve konsol sahiplenme/devri
+- [x] Genişletilmiş `scripts/test-systemz.sh` QEMU testleri: sürüm, notify/oneshot, UID yetkileri, IPC temizliği, kurtarma kabuğu ve konsol dönüşü
+- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), kalıcı disk logları ve log boyut kotası, `RestartDelay` üst sınırı/backoff, boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

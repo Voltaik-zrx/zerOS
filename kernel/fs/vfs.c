@@ -19,6 +19,9 @@
 
 static struct vfs_node *root_node;
 
+#define CMDLINE_MAX 256
+static char boot_cmdline[CMDLINE_MAX + 1];
+
 #define MOUNT_MAX 16
 static char mounted_paths[MOUNT_MAX][ZEROS_PATH_MAX];
 static uint32_t mounted_path_count;
@@ -81,7 +84,26 @@ static size_t proc_contents(uint32_t device, char *dst, size_t cap)
         }
         return pos;
     }
+    if (device == VFS_DEVICE_PROC_CMDLINE) {
+        pos = append_text(dst, cap, pos, boot_cmdline);
+        return append_text(dst, cap, pos, "\n");
+    }
     return 0;
+}
+
+/* Copy the Multiboot kernel command line into kernel-owned storage,
+ * sanitising control bytes so procfs can serve it safely after boot. */
+void vfs_set_cmdline(const char *cmdline)
+{
+    size_t n = 0;
+    if (cmdline != NULL) {
+        while (n < CMDLINE_MAX && cmdline[n] != '\0') {
+            char c = cmdline[n];
+            if (c < 0x20 || c >= 0x7f) c = ' ';
+            boot_cmdline[n++] = c;
+        }
+    }
+    boot_cmdline[n] = '\0';
 }
 
 void vfs_init(void)
@@ -152,9 +174,9 @@ void procfs_init(void)
 {
     struct vfs_node *proc = vfs_add_node(root_node, "proc", ZDT_DIR, NULL, 0, 0);
     if (proc == NULL) { kprintf("[vfs] warning: cannot create /proc\n"); return; }
-    const char *names[] = { "uptime", "meminfo", "partitions" };
+    const char *names[] = { "uptime", "meminfo", "partitions", "cmdline" };
     const uint32_t devices[] = { VFS_DEVICE_PROC_UPTIME, VFS_DEVICE_PROC_MEMINFO,
-                                 VFS_DEVICE_PROC_PARTITIONS };
+                                 VFS_DEVICE_PROC_PARTITIONS, VFS_DEVICE_PROC_CMDLINE };
     for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
         struct vfs_node *node = vfs_add_node(proc, names[i], ZDT_FILE, NULL, 0, 0);
         if (node == NULL) { kprintf("[vfs] warning: cannot create /proc/%s\n", names[i]); continue; }
@@ -548,7 +570,7 @@ int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf,
         return ramdisk_read(off, buf, len);
     }
     if (node->device >= VFS_DEVICE_PROC_UPTIME &&
-        node->device <= VFS_DEVICE_PROC_PARTITIONS) {
+        node->device <= VFS_DEVICE_PROC_CMDLINE) {
         char contents[512];
         size_t total = proc_contents(node->device, contents, sizeof(contents));
         if (off >= total) return 0;

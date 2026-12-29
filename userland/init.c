@@ -238,6 +238,11 @@ int main(void)
         fail("read /proc/partitions");
     }
     close(fd);
+    fd = open("/proc/cmdline", ZO_RDONLY);
+    if (fd < 0 || read(fd, buf, sizeof(buf) - 1) <= 0) {
+        fail("read /proc/cmdline");
+    }
+    close(fd);
     puts("init: /proc information nodes ok\n");
 
     fd = open("/tmp/ramfs-test", ZO_CREAT | ZO_RDWR | ZO_TRUNC);

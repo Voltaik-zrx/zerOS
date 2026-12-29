@@ -196,7 +196,7 @@ fi
     # tee, proc information devices, and the readable RAM block device.
     printf '%s\n' 'mkdir -p /tools; printf "tee-one\\ntee-two\\n" | tee /tools/tee.txt | wc -l; cat /tools/tee.txt; printf "tee-three\\n" | tee -a /tools/tee.txt >/dev/null; echo tee-lines=$(wc -l < /tools/tee.txt); rm /tools/tee.txt'
     sleep 0.25
-    printf '%s\n' '[ $(wc -c < /proc/uptime) -gt 0 ] && grep -q MemTotal /proc/meminfo && grep -q "major minor" /proc/partitions && echo proc-info-ok'
+    printf '%s\n' '[ $(wc -c < /proc/uptime) -gt 0 ] && grep -q MemTotal /proc/meminfo && grep -q "major minor" /proc/partitions && [ "$(wc -l < /proc/cmdline)" -eq 1 ] && echo proc-info-ok'
     sleep 0.20
     printf '%s\n' 'echo ram0-bytes=$(wc -c < /dev/ram0)'
     sleep 0.20

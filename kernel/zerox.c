@@ -49,10 +49,12 @@ void kernel_main(uint32_t magic, struct multiboot_info *mbi)
         kprintf("[boot] loader: %s\n",
                 (const char *)(uintptr_t)mbi->boot_loader_name);
     }
+    const char *cmdline = "";
     if (mbi->flags & MULTIBOOT_INFO_CMDLINE) {
-        kprintf("[boot] cmdline: %s\n",
-                (const char *)(uintptr_t)mbi->cmdline);
+        cmdline = (const char *)(uintptr_t)mbi->cmdline;
+        kprintf("[boot] cmdline: %s\n", cmdline);
     }
+    vfs_set_cmdline(cmdline);
 
     gdt_init();
     kprintf("[cpu] GDT + 64-bit TSS loaded (kernel/user segments, ring-0 stack, #DF IST)\n");

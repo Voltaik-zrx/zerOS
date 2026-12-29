@@ -11,6 +11,7 @@ enum vfs_device {
     VFS_DEVICE_PROC_UPTIME,
     VFS_DEVICE_PROC_MEMINFO,
     VFS_DEVICE_PROC_PARTITIONS,
+    VFS_DEVICE_PROC_CMDLINE,
     VFS_DEVICE_RAMDISK,
 };
 
@@ -56,6 +57,7 @@ struct vfs_node {
 void vfs_init(void);
 void devfs_init(void);
 void procfs_init(void);
+void vfs_set_cmdline(const char *cmdline);
 void ramfs_init(void);
 void zerofs_init(const uint8_t *image, size_t len);
 int zerofs_mount_image(const uint8_t *image, size_t len, const char *mountpoint);

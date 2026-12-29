@@ -3,9 +3,12 @@
 
 #include <zeros/unistd.h>
 
+#define SZ_VERSION      "1.1"
+
 #define SZ_SERVICES_DIR "/etc/systemz/services"
 #define SZ_LOG_DIR      "/var/log/systemz"
 #define SZ_RUN_DIR      "/run/systemz"
+#define SZ_NOTIFY_DIR   "/run/systemz/notify"
 #define SZ_IPC_DIR      "/run/systemz/ipc"
 #define SZ_PERSIST_DIR  "/persist"
 

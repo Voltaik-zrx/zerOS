@@ -38,6 +38,7 @@ struct sz_service {
     int stop_argc;
     int restart_policy;
     unsigned long restart_delay_ms;
+    unsigned int uid;
     int enabled;
     int config_enabled;
     char working_dir[SZ_ARG_LEN];
@@ -78,6 +79,22 @@ static int persist_available;
 static int log_write_errors;
 static int orphan_reaped;
 static char op_error[128];
+
+#define SZ_STALE_TTL_MS 10000UL
+#define SZ_STALE_ORPHAN_GRACE_MS 1000UL
+#define SZ_STALE_SCAN_MS 500UL
+#define SZ_STALE_MAX 32
+
+struct sz_stale_entry {
+    char path[ZEROS_PATH_MAX];
+    unsigned long first_seen;
+    unsigned int generation;
+    int used;
+};
+
+static struct sz_stale_entry stale_entries[SZ_STALE_MAX];
+static unsigned long last_stale_scan;
+static unsigned int stale_generation;
 
 static struct sz_service *find_service(const char *name)
 {
@@ -493,6 +510,17 @@ static int parse_service_file(struct sz_service *s, const char *data,
             } else {
                 s->stderr_mode = mode;
             }
+        } else if (sz_strcmp(key, "User") == 0) {
+            if (sz_strcmp(value, "root") == 0 || sz_strcmp(value, "0") == 0) {
+                s->uid = 0;
+            } else {
+                unsigned long uid = 0;
+                if (sz_parse_uint(value, 65535UL, &uid) != 0 || uid == 0) {
+                    parse_error(s, line_no, "invalid User");
+                    return -1;
+                }
+                s->uid = (unsigned int)uid;
+            }
         } else if (sz_strcmp(key, "After") == 0) {
             if (add_dep(s->after, &s->n_after, value) != 0) {
                 parse_error(s, line_no, "invalid After list");
@@ -655,6 +683,7 @@ static void load_services(void)
             sz_strcpy(s->name, id, sizeof(s->name));
             sz_strcpy(s->working_dir, "/", sizeof(s->working_dir));
             s->restart_delay_ms = 100;
+            s->uid = 0;
             s->stdout_mode = SZ_STREAM_LOG;
             s->stderr_mode = SZ_STREAM_LOG;
             s->enabled = 0;
@@ -853,6 +882,11 @@ static int spawn_service(struct sz_service *s)
     }
     if (pid == 0) {
         (void)setpgid(0, 0);
+        if (s->uid != 0 && setuid(s->uid) != 0) {
+            const char *msg = "systemz: setuid failed\n";
+            (void)write(2, msg, sz_strlen(msg));
+            _exit(126);
+        }
         int nullfd = open("/dev/null", ZO_RDONLY);
         if (nullfd >= 0) {
             dup2(nullfd, 0);
@@ -1251,6 +1285,9 @@ static void status_body(struct sz_buf *b, struct sz_service *s)
     sz_buf_puts(b, "pid: ");
     sz_buf_put_long(b, s->pid);
     sz_buf_putc(b, '\n');
+    sz_buf_puts(b, "user: ");
+    sz_buf_put_ulong(b, s->uid);
+    sz_buf_putc(b, '\n');
     sz_buf_puts(b, "enabled: ");
     sz_buf_puts(b, s->enabled ? "yes" : "no");
     sz_buf_putc(b, '\n');
@@ -1284,6 +1321,8 @@ static void list_body(struct sz_buf *b)
         sz_buf_puts(b, s->enabled ? "yes" : "no");
         sz_buf_puts(b, " pid=");
         sz_buf_put_long(b, s->pid);
+        sz_buf_puts(b, " user=");
+        sz_buf_put_ulong(b, s->uid);
         sz_buf_puts(b, " restarts=");
         sz_buf_put_long(b, s->restart_count);
         sz_buf_puts(b, " exit=");
@@ -1298,6 +1337,10 @@ static void list_body(struct sz_buf *b)
 static int handle_request(const struct sz_request *req, struct sz_buf *body)
 {
     const char *cmd = req->cmd;
+    if (sz_strcmp(cmd, "version") == 0) {
+        sz_buf_puts(body, "SystemZ " SZ_VERSION "\n");
+        return 0;
+    }
     if (sz_strcmp(cmd, "list") == 0) {
         list_body(body);
         return 0;
@@ -1401,12 +1444,15 @@ static int handle_request(const struct sz_request *req, struct sz_buf *body)
     return 2;
 }
 
-static void truncate_file(const char *path)
+static int command_is_privileged(const char *cmd)
 {
-    int fd = open(path, ZO_WRONLY | ZO_TRUNC);
-    if (fd >= 0) {
-        close(fd);
-    }
+    return sz_strcmp(cmd, "start") == 0 ||
+           sz_strcmp(cmd, "stop") == 0 ||
+           sz_strcmp(cmd, "restart") == 0 ||
+           sz_strcmp(cmd, "enable") == 0 ||
+           sz_strcmp(cmd, "disable") == 0 ||
+           sz_strcmp(cmd, "reboot") == 0 ||
+           sz_strcmp(cmd, "poweroff") == 0;
 }
 
 static void response_path_for(const char *req_name, char *out,
@@ -1424,8 +1470,8 @@ static void response_path_for(const char *req_name, char *out,
     sz_buf_puts(&b, ".res");
 }
 
-static void write_response(const char *req_path, const char *req_name,
-                           const char *token, int rc, const char *body)
+static void write_response(const char *req_name, const char *token, int rc,
+                           const char *body)
 {
     char path[ZEROS_PATH_MAX];
     response_path_for(req_name, path, sizeof(path));
@@ -1452,30 +1498,40 @@ static void write_response(const char *req_path, const char *req_name,
         }
         close(fd);
     }
-    truncate_file(req_path);
 }
 
-static int request_owner_matches(const char *req_name, const char *token)
+static int request_pid_from_name(const char *req_name, unsigned long *pid_out)
 {
     unsigned long len = sz_strlen(req_name);
     if (!sz_ends_with(req_name, ".req") || len <= 4) {
-        return 0;
+        return -1;
     }
     unsigned long stem = len - 4;
     if (stem > 8) {
-        return 0;
+        return -1;
     }
     unsigned long pid = 0;
     for (unsigned long i = 0; i < stem; i++) {
         char c = req_name[i];
         if (c < '0' || c > '9') {
-            return 0;
+            return -1;
         }
         pid = pid * 10UL + (unsigned long)(c - '0');
     }
-    if (pid <= 1) {
+    if (pid <= 1 || pid > 0x7FFFFFFFUL) {
+        return -1;
+    }
+    *pid_out = pid;
+    return 0;
+}
+
+static int request_owner_matches(const char *req_name, const char *token)
+{
+    unsigned long pid = 0;
+    if (request_pid_from_name(req_name, &pid) != 0) {
         return 0;
     }
+    unsigned long stem = sz_strlen(req_name) - 4;
     unsigned long i = 0;
     if (token[0] == '\0') {
         return 0;
@@ -1491,31 +1547,56 @@ static int request_owner_matches(const char *req_name, const char *token)
 
 static void process_request_file(const char *req_path, const char *req_name)
 {
+    struct zeros_stat st;
+    if (stat(req_path, &st) != 0) {
+        (void)unlink(req_path);
+        return;
+    }
     int fd = open(req_path, ZO_RDONLY);
     if (fd < 0) {
+        (void)unlink(req_path);
         return;
     }
     char data[1024];
     long n = read(fd, data, sizeof(data) - 1);
     close(fd);
-    if (n <= 0) {
+    if (n < 0) {
+        (void)unlink(req_path);
+        return;
+    }
+    if (n == 0) {
+        write_response(req_name, "0", 2, "invalid request\n");
+        (void)unlink(req_path);
         return;
     }
     data[n] = '\0';
     struct sz_request req;
     if (sz_parse_request(data, &req) != 0) {
-        write_response(req_path, req_name, "0", 2, "invalid request\n");
+        write_response(req_name, "0", 2, "invalid request\n");
+        (void)unlink(req_path);
         return;
     }
-    if (!request_owner_matches(req_name, req.token)) {
-        write_response(req_path, req_name, req.token, 1, "unauthorized request\n");
+    unsigned long file_pid = 0;
+    if (request_pid_from_name(req_name, &file_pid) != 0 ||
+        st.owner_pid != (unsigned int)file_pid ||
+        !request_owner_matches(req_name, req.token)) {
+        write_response(req_name, req.token, 1, "unauthorized request\n");
+        (void)unlink(req_path);
+        return;
+    }
+    unsigned int requester_uid = st.owner_uid;
+    if (command_is_privileged(req.cmd) && requester_uid != 0) {
+        write_response(req_name, req.token, 1,
+                       "unauthorized request: permission denied (root required)\n");
+        (void)unlink(req_path);
         return;
     }
     if (sz_strcmp(req.cmd, "reboot") == 0 ||
         sz_strcmp(req.cmd, "poweroff") == 0) {
         int is_reboot = sz_strcmp(req.cmd, "reboot") == 0;
-        write_response(req_path, req_name, req.token, 0,
+        write_response(req_name, req.token, 0,
                        is_reboot ? "rebooting\n" : "powering off\n");
+        (void)unlink(req_path);
         syslog_line(is_reboot ? "reboot requested" : "poweroff requested");
         console_line("[systemz] ", is_reboot ? "reboot requested" : "poweroff requested", 0);
         sleep_ms(60);
@@ -1530,12 +1611,95 @@ static void process_request_file(const char *req_path, const char *req_name)
     struct sz_buf body;
     sz_buf_init(&body, body_buf, sizeof(body_buf));
     int rc = handle_request(&req, &body);
-    write_response(req_path, req_name, req.token, rc, body.data);
+    write_response(req_name, req.token, rc, body.data);
+    (void)unlink(req_path);
 }
+
+#define SZ_IPC_BATCH 16
 
 static void process_ipc_requests(void)
 {
-    int fd = open(SZ_IPC_DIR, ZO_RDONLY);
+    for (;;) {
+        char names[SZ_IPC_BATCH][ZEROS_NAME_MAX];
+        int count = 0;
+        int fd = open(SZ_IPC_DIR, ZO_RDONLY);
+        if (fd < 0) {
+            return;
+        }
+        struct zeros_dirent entries[8];
+        for (;;) {
+            long n = getdents(fd, entries, sizeof(entries));
+            if (n <= 0) {
+                break;
+            }
+            unsigned long got = (unsigned long)n / sizeof(entries[0]);
+            for (unsigned long i = 0; i < got; i++) {
+                if (!sz_ends_with(entries[i].name, ".req")) {
+                    continue;
+                }
+                if (count < SZ_IPC_BATCH) {
+                    sz_strcpy(names[count], entries[i].name, ZEROS_NAME_MAX);
+                    count++;
+                }
+            }
+        }
+        close(fd);
+        if (count == 0) {
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            char path[ZEROS_PATH_MAX];
+            struct sz_buf b;
+            sz_buf_init(&b, path, sizeof(path));
+            sz_buf_puts(&b, SZ_IPC_DIR "/");
+            sz_buf_puts(&b, names[i]);
+            process_request_file(path, names[i]);
+        }
+    }
+}
+
+static struct sz_stale_entry *stale_find(const char *path)
+{
+    for (int i = 0; i < SZ_STALE_MAX; i++) {
+        if (stale_entries[i].used &&
+            sz_strcmp(stale_entries[i].path, path) == 0) {
+            return &stale_entries[i];
+        }
+    }
+    return 0;
+}
+
+static struct sz_stale_entry *stale_alloc(void)
+{
+    for (int i = 0; i < SZ_STALE_MAX; i++) {
+        if (!stale_entries[i].used) {
+            memset(&stale_entries[i], 0, sizeof(stale_entries[i]));
+            return &stale_entries[i];
+        }
+    }
+    int oldest = 0;
+    for (int i = 1; i < SZ_STALE_MAX; i++) {
+        if (stale_entries[i].first_seen < stale_entries[oldest].first_seen) {
+            oldest = i;
+        }
+    }
+    memset(&stale_entries[oldest], 0, sizeof(stale_entries[oldest]));
+    return &stale_entries[oldest];
+}
+
+static int stale_name_relevant(const char *name, int is_ipc)
+{
+    if (is_ipc) {
+        return sz_ends_with(name, ".req") || sz_ends_with(name, ".res");
+    }
+    return sz_ends_with(name, ".ready");
+}
+
+static void scan_stale_dir(const char *dir, int is_ipc, unsigned long now)
+{
+    char names[SZ_STALE_MAX][ZEROS_NAME_MAX];
+    int count = 0;
+    int fd = open(dir, ZO_RDONLY);
     if (fd < 0) {
         return;
     }
@@ -1545,21 +1709,72 @@ static void process_ipc_requests(void)
         if (n <= 0) {
             break;
         }
-        unsigned long count = (unsigned long)n / sizeof(entries[0]);
-        for (unsigned long i = 0; i < count; i++) {
-            const char *name = entries[i].name;
-            if (!sz_ends_with(name, ".req")) {
+        unsigned long got = (unsigned long)n / sizeof(entries[0]);
+        for (unsigned long i = 0; i < got; i++) {
+            if (!stale_name_relevant(entries[i].name, is_ipc)) {
                 continue;
             }
-            char path[ZEROS_PATH_MAX];
-            struct sz_buf b;
-            sz_buf_init(&b, path, sizeof(path));
-            sz_buf_puts(&b, SZ_IPC_DIR "/");
-            sz_buf_puts(&b, name);
-            process_request_file(path, name);
+            if (count < SZ_STALE_MAX) {
+                sz_strcpy(names[count], entries[i].name, ZEROS_NAME_MAX);
+                count++;
+            }
         }
     }
     close(fd);
+    for (int i = 0; i < count; i++) {
+        char path[ZEROS_PATH_MAX];
+        struct sz_buf b;
+        sz_buf_init(&b, path, sizeof(path));
+        sz_buf_puts(&b, dir);
+        sz_buf_putc(&b, '/');
+        sz_buf_puts(&b, names[i]);
+        struct sz_stale_entry *e = stale_find(path);
+        if (e == 0) {
+            e = stale_alloc();
+            if (e == 0) {
+                continue;
+            }
+            sz_strcpy(e->path, path, sizeof(e->path));
+            e->first_seen = now;
+            e->used = 1;
+        }
+        e->generation = stale_generation;
+        struct zeros_stat st;
+        if (stat(path, &st) != 0) {
+            e->used = 0;
+            continue;
+        }
+        unsigned long age = (now >= e->first_seen) ? now - e->first_seen : 0;
+        int orphan = (st.owner_pid > 0 && kill((int)st.owner_pid, 0) != 0);
+        if (age >= SZ_STALE_TTL_MS ||
+            (orphan && age >= SZ_STALE_ORPHAN_GRACE_MS)) {
+            if (unlink(path) == 0) {
+                e->used = 0;
+            }
+        }
+    }
+}
+
+static void cleanup_stale_files(void)
+{
+    unsigned long now = now_ms();
+    if (last_stale_scan != 0 &&
+        now - last_stale_scan < SZ_STALE_SCAN_MS) {
+        return;
+    }
+    last_stale_scan = now;
+    stale_generation++;
+    if (stale_generation == 0) {
+        stale_generation = 1;
+    }
+    scan_stale_dir(SZ_IPC_DIR, 1, now);
+    scan_stale_dir(SZ_NOTIFY_DIR, 0, now);
+    for (int i = 0; i < SZ_STALE_MAX; i++) {
+        if (stale_entries[i].used &&
+            stale_entries[i].generation != stale_generation) {
+            stale_entries[i].used = 0;
+        }
+    }
 }
 
 static int boot_visited[SZ_MAX_SERVICES];
@@ -1639,7 +1854,8 @@ static void write_pid_file(void)
 
 int main(void)
 {
-    syslog_line("systemz-init starting as pid 1");
+    syslog_line("systemz-init " SZ_VERSION " starting as pid 1");
+    console_line("[systemz] SystemZ " SZ_VERSION " init starting", 0, 0);
     write_pid_file();
     int mrc = mount(0, 3, SZ_PERSIST_DIR);
     if (mrc == 0) {
@@ -1664,6 +1880,7 @@ int main(void)
     for (;;) {
         supervisor_tick();
         process_ipc_requests();
+        cleanup_stale_files();
         sleep_ms(20);
     }
     return 0;

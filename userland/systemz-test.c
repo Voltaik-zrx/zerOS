@@ -21,6 +21,43 @@ static void append_line(const char *path, const char *tag)
     }
 }
 
+
+static void print_uid(void)
+{
+    puts("systemz-test: uid ");
+    put_int((long)getuid());
+    putchar('\n');
+}
+
+static int run_prog(const char *path, const char *a, const char *b)
+{
+    int pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        char *av[4];
+        int i = 0;
+        av[i++] = (char *)path;
+        if (a != 0) {
+            av[i++] = (char *)a;
+        }
+        if (b != 0) {
+            av[i++] = (char *)b;
+        }
+        av[i] = 0;
+        (void)execve(path, av);
+        puts("systemz-test: exec failed\n");
+        _exit(127);
+    }
+    int status = 0;
+    int rc;
+    do {
+        rc = waitpid(pid, &status);
+    } while (rc == -ZE_INTR);
+    return rc == pid ? status : -1;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = (argc > 1) ? argv[1] : "demo";
@@ -112,6 +149,43 @@ int main(int argc, char **argv)
         put_int(r2);
         putchar('\n');
         return (r1 < 0 && r2 < 0) ? 0 : 1;
+    }
+
+    if (strcmp(mode, "uid") == 0) {
+        print_uid();
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "lowpriv-cli") == 0) {
+        print_uid();
+        int stop_st = run_prog("/bin/systemz", "stop", "hello");
+        puts("systemz-test: stop-exit ");
+        put_int(stop_st);
+        putchar('\n');
+        int status_st = run_prog("/bin/systemz", "status", "hello");
+        puts("systemz-test: status-exit ");
+        put_int(status_st);
+        putchar('\n');
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "stale-files") == 0) {
+        int fd = open("/run/systemz/ipc/stale.res",
+                      ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+        if (fd >= 0) {
+            (void)write(fd, "stale\n", 6);
+            close(fd);
+        }
+        fd = open("/run/systemz/notify/stale.ready",
+                  ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+        if (fd >= 0) {
+            (void)write(fd, "READY=1\n", 8);
+            close(fd);
+        }
+        say("stale-files", "written");
+        return 0;
     }
     say("unknown-mode", mode);
     return 2;

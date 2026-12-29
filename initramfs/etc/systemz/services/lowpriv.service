@@ -1,0 +1,10 @@
+[Service]
+Name=Low Privilege Test
+Description=Runs as uid 1000 and attempts privileged IPC
+ExecStart=/bin/systemz-test lowpriv-cli
+User=1000
+Restart=no
+Enabled=no
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

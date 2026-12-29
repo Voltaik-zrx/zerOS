@@ -17,7 +17,7 @@ static void usage(void)
 {
     puts("usage: systemz <command> [service]\n");
     puts("  start|stop|restart|status|enable|disable <service>\n");
-    puts("  list\n  reboot\n  poweroff\n");
+    puts("  list\n  version\n  reboot\n  poweroff\n");
 }
 
 static int command_needs_arg(const char *cmd)
@@ -32,6 +32,7 @@ static int command_needs_arg(const char *cmd)
 static int command_valid(const char *cmd)
 {
     return command_needs_arg(cmd) || sz_strcmp(cmd, "list") == 0 ||
+           sz_strcmp(cmd, "version") == 0 ||
            sz_strcmp(cmd, "reboot") == 0 || sz_strcmp(cmd, "poweroff") == 0;
 }
 
@@ -97,6 +98,14 @@ int main(int argc, char **argv)
         return 2;
     }
     const char *cmd = argv[1];
+    if (sz_strcmp(cmd, "--version") == 0 || sz_strcmp(cmd, "version") == 0) {
+        if (argc > 2) {
+            puts("systemz: unexpected argument\n");
+            return 2;
+        }
+        puts("SystemZ " SZ_VERSION "\n");
+        return 0;
+    }
     if (!command_valid(cmd)) {
         puts("systemz: unknown command: ");
         puts(cmd);
@@ -155,11 +164,13 @@ int main(int argc, char **argv)
     }
     int fd = open(req_path, ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
     if (fd < 0) {
+        (void)unlink(res_path);
         puts("systemz: cannot create IPC request\n");
         return 1;
     }
     if (write_all(fd, req_text, sz_strlen(req_text)) != 0) {
         close(fd);
+        (void)unlink(req_path);
         puts("systemz: cannot write IPC request\n");
         return 1;
     }
@@ -188,10 +199,12 @@ int main(int argc, char **argv)
             rc = parsed_rc;
             body = parsed_body;
             got = 1;
+            (void)unlink(res_path);
             break;
         }
     }
     if (!got) {
+        (void)unlink(req_path);
         puts("systemz: request timed out (is systemz-init running?)\n");
         return 1;
     }

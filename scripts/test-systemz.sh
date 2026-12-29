@@ -27,6 +27,8 @@ run_qemu() {
 # Main functional boot.
 (
     sleep 1.0
+    printf 'run systemz version\n'; sleep 0.4
+    printf 'run systemz --version\n'; sleep 0.4
     printf 'run systemz list\n'; sleep 0.5
     printf 'run systemz status hello\n'; sleep 0.5
     printf 'run cat /var/log/systemz/hello.log\n'; sleep 0.4
@@ -60,6 +62,17 @@ run_qemu() {
     printf 'run systemz stop console\n'; sleep 0.3
     printf 'run systemz enable clean\n'; sleep 0.4
     printf 'run systemz disable clean\n'; sleep 0.4
+    printf 'run systemz start lowpriv\n'; sleep 0.8
+    printf 'run systemz status lowpriv\n'; sleep 0.5
+    printf 'run cat /var/log/systemz/lowpriv.log\n'; sleep 0.5
+    printf 'run systemz stop lowpriv\n'; sleep 0.6
+    printf 'run systemz status lowpriv\n'; sleep 0.4
+    printf 'run systemz-test stale-files\n'; sleep 0.3
+    printf 'run ls /run/systemz/ipc\n'; sleep 0.4
+    printf 'run ls /run/systemz/notify\n'; sleep 0.4
+    sleep 2.0
+    printf 'run ls /run/systemz/ipc\n'; sleep 0.4
+    printf 'run ls /run/systemz/notify\n'; sleep 0.4
     printf 'run mount 0 3 /persist2\n'; sleep 0.4
     printf 'run cat /persist2/sz-clean.en\n'; sleep 0.4
     printf 'run systemz reboot\n'; sleep 0.8
@@ -87,6 +100,15 @@ def section(name):
         raise SystemExit(f"FAIL: missing section {name!r}")
     return text[idx:]
 
+def block(name, start=0):
+    idx = text.find(name, start)
+    if idx < 0:
+        raise SystemExit(f"FAIL: missing block {name!r}")
+    end = text.find("\nzerox> ", idx + len(name))
+    if end < 0:
+        end = len(text)
+    return text[idx:end]
+
 def ok(label):
     print(f"ok   : {label}")
 
@@ -96,6 +118,14 @@ has("service: hello")
 has("state: RUNNING")
 has("enabled: yes")
 ok("SystemZ boots as PID 1 and hello is RUNNING")
+v1 = block("run systemz version")
+if "SystemZ 1.1" not in v1:
+    raise SystemExit("FAIL: systemz version did not print SystemZ 1.1")
+v2 = block("run systemz --version")
+if "SystemZ 1.1" not in v2:
+    raise SystemExit("FAIL: systemz --version did not print SystemZ 1.1")
+has("systemz-init 1.1 starting as pid 1")
+ok("systemz version and --version report SystemZ 1.1")
 has("systemz-test: demo hello")
 ok("service stdout captured through pipe into /var/log/systemz/hello.log")
 has("boot start dep-a")
@@ -178,6 +208,40 @@ has("enabled clean")
 has("disabled clean")
 has("0")
 ok("enable/disable update state and persistent ZRWFS storage file")
+
+low = section("service: lowpriv")
+if "state: RUNNING" not in low[:400] or "user: 1000" not in low[:400]:
+    raise SystemExit("FAIL: lowpriv did not run as uid 1000")
+lowlog = block("run cat /var/log/systemz/lowpriv.log")
+if "systemz-test: uid 1000" not in lowlog:
+    raise SystemExit("FAIL: lowpriv process uid was not 1000")
+if "unauthorized request: permission denied (root required)" not in lowlog:
+    raise SystemExit("FAIL: lowpriv privileged command was not denied")
+if "service: hello" not in lowlog or "status-exit 0" not in lowlog:
+    raise SystemExit("FAIL: lowpriv status query was not allowed")
+if "stop-exit 1" not in lowlog:
+    raise SystemExit("FAIL: lowpriv stop did not fail")
+has("stopped lowpriv")
+ok("User=1000 drops privileges and root-only IPC is denied")
+
+# IPC cleanup: after CLI requests, no .req files remain. Orphaned stale
+# files are removed after the cleanup grace window.
+ipc1 = block("run ls /run/systemz/ipc")
+if ".req" in ipc1:
+    raise SystemExit("FAIL: stale .req file remains after processing")
+if "stale.res" not in ipc1:
+    raise SystemExit("FAIL: stale.res test file was not created")
+notify1 = block("run ls /run/systemz/notify")
+if "stale.ready" not in notify1:
+    raise SystemExit("FAIL: stale.ready test file was not created")
+ipc2 = block("run ls /run/systemz/ipc", text.find(ipc1) + len(ipc1))
+if ".req" in ipc2 or "stale.res" in ipc2:
+    raise SystemExit("FAIL: stale IPC files were not cleaned up")
+notify2 = block("run ls /run/systemz/notify", text.find(notify1) + len(notify1))
+if "stale.ready" in notify2:
+    raise SystemExit("FAIL: stale notify ready file was not cleaned up")
+has("run ls /run/systemz/notify")
+ok("IPC request files are unlinked and orphan stale files are cleaned")
 
 has("[systemz] rebooting...")
 ok("systemz reboot requests the PID 1 shell reboot path")

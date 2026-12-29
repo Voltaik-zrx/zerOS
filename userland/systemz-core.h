@@ -12,7 +12,7 @@
 #define SZ_IPC_DIR      "/run/systemz/ipc"
 #define SZ_PERSIST_DIR  "/persist"
 
-#define SZ_MAX_SERVICES 16
+#define SZ_MAX_SERVICES 24
 #define SZ_MAX_ARGS     8
 #define SZ_ARG_LEN      64
 #define SZ_NAME_LEN     24

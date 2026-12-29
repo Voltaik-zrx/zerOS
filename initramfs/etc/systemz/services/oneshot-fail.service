@@ -1,0 +1,10 @@
+[Service]
+Name=Oneshot Failure Test
+Description=Oneshot that exits with status 9
+Type=oneshot
+ExecStart=/bin/systemz-test oneshot-fail
+Restart=no
+Enabled=no
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

@@ -28,6 +28,12 @@ enum sz_stream_mode {
     SZ_STREAM_CONSOLE
 };
 
+enum sz_service_type {
+    SZ_TYPE_SIMPLE = 0,
+    SZ_TYPE_NOTIFY,
+    SZ_TYPE_ONESHOT
+};
+
 struct sz_service {
     char id[SZ_NAME_LEN];
     char name[40];
@@ -39,6 +45,8 @@ struct sz_service {
     int restart_policy;
     unsigned long restart_delay_ms;
     unsigned int uid;
+    int type;
+    int remain_after_exit;
     int enabled;
     int config_enabled;
     char working_dir[SZ_ARG_LEN];
@@ -376,6 +384,7 @@ static int parse_service_file(struct sz_service *s, const char *data,
 {
     int line_no = 0;
     int in_service = 0;
+    int remain_line = 0;
     const char *p = data;
     const char *end = data + len;
     while (p < end) {
@@ -452,6 +461,27 @@ static int parse_service_file(struct sz_service *s, const char *data,
                 return -1;
             }
             s->stop_argc = n;
+        } else if (sz_strcmp(key, "Type") == 0) {
+            if (sz_strcmp(value, "simple") == 0) {
+                s->type = SZ_TYPE_SIMPLE;
+            } else if (sz_strcmp(value, "notify") == 0) {
+                s->type = SZ_TYPE_NOTIFY;
+            } else if (sz_strcmp(value, "oneshot") == 0) {
+                s->type = SZ_TYPE_ONESHOT;
+            } else {
+                parse_error(s, line_no, "invalid Type");
+                return -1;
+            }
+        } else if (sz_strcmp(key, "RemainAfterExit") == 0) {
+            if (sz_strcmp(value, "yes") == 0) {
+                s->remain_after_exit = 1;
+            } else if (sz_strcmp(value, "no") == 0) {
+                s->remain_after_exit = 0;
+            } else {
+                parse_error(s, line_no, "invalid RemainAfterExit");
+                return -1;
+            }
+            remain_line = line_no;
         } else if (sz_strcmp(key, "Restart") == 0) {
             if (sz_strcmp(value, "no") == 0) {
                 s->restart_policy = SZ_RESTART_NO;
@@ -548,6 +578,10 @@ static int parse_service_file(struct sz_service *s, const char *data,
     }
     if (!in_service) {
         parse_error(s, line_no, "missing [Service] section");
+        return -1;
+    }
+    if (remain_line > 0 && s->type != SZ_TYPE_ONESHOT) {
+        parse_error(s, remain_line, "RemainAfterExit requires Type=oneshot");
         return -1;
     }
     if (s->exec_argc == 0) {
@@ -684,6 +718,8 @@ static void load_services(void)
             sz_strcpy(s->working_dir, "/", sizeof(s->working_dir));
             s->restart_delay_ms = 100;
             s->uid = 0;
+            s->type = SZ_TYPE_SIMPLE;
+            s->remain_after_exit = 0;
             s->stdout_mode = SZ_STREAM_LOG;
             s->stderr_mode = SZ_STREAM_LOG;
             s->enabled = 0;
@@ -826,6 +862,55 @@ static int send_service_signal(struct sz_service *s, int sig)
     return kill(s->pid, sig);
 }
 
+static void notify_path_for_pid(int pid, char *path, unsigned long cap)
+{
+    struct sz_buf b;
+    sz_buf_init(&b, path, cap);
+    sz_buf_puts(&b, SZ_NOTIFY_DIR "/");
+    sz_buf_put_long(&b, pid);
+    sz_buf_puts(&b, ".ready");
+}
+
+static void unlink_notify_file(int pid)
+{
+    if (pid <= 0) {
+        return;
+    }
+    char path[ZEROS_PATH_MAX];
+    notify_path_for_pid(pid, path, sizeof(path));
+    (void)unlink(path);
+}
+
+static int notify_file_ready(int pid)
+{
+    if (pid <= 0) {
+        return 0;
+    }
+    char path[ZEROS_PATH_MAX];
+    notify_path_for_pid(pid, path, sizeof(path));
+    struct zeros_stat st;
+    if (stat(path, &st) != 0 || st.type != ZDT_FILE) {
+        return 0;
+    }
+    int fd = open(path, ZO_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    char buf[64];
+    long n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) {
+        return 0;
+    }
+    buf[n] = '\0';
+    unsigned long len = (unsigned long)n;
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                       buf[len - 1] == ' ' || buf[len - 1] == '\t')) {
+        len--;
+    }
+    return len == 7 && memcmp(buf, "READY=1", 7) == 0;
+}
+
 static void close_pipe_fd(struct sz_service *s)
 {
     if (s->pipe_fd >= 0) {
@@ -966,10 +1051,23 @@ static void handle_service_exit(struct sz_service *s, int status)
         syslog_service_event(s, msg);
         return;
     }
-    if (s->state == SZ_STOPPING && s->start_timed_out) {
+    int timed_out = (s->state == SZ_STOPPING && s->start_timed_out);
+    if (timed_out) {
         s->error[0] = '\0';
         set_error(s, "start timeout");
         syslog_service_event(s, "start timeout");
+    }
+    if (s->type == SZ_TYPE_ONESHOT && success && !timed_out) {
+        s->restart_pending = 0;
+        s->error[0] = '\0';
+        if (s->remain_after_exit) {
+            s->state = SZ_RUNNING;
+            syslog_service_event(s, "oneshot active");
+        } else {
+            s->state = SZ_STOPPED;
+            syslog_service_event(s, "exited cleanly");
+        }
+        return;
     }
     int want_restart = 0;
     if (s->restart_policy == SZ_RESTART_ALWAYS) {
@@ -1002,6 +1100,10 @@ static void handle_service_exit(struct sz_service *s, int status)
         return;
     }
     s->restart_pending = 0;
+    if (timed_out) {
+        s->state = SZ_FAILED;
+        return;
+    }
     if (success) {
         s->state = SZ_STOPPED;
         syslog_service_event(s, "exited cleanly");
@@ -1027,6 +1129,7 @@ static void reap_children(void)
         }
         struct sz_service *s = find_service_by_pid(pid);
         if (s != 0) {
+            unlink_notify_file(pid);
             s->pid = -1;
             drain_service_pipe(s);
             close_pipe_fd(s);
@@ -1055,6 +1158,14 @@ static void supervisor_tick(void)
                 s->stop_force_sent = 0;
                 (void)send_service_signal(s, ZSIGKILL);
             } else if (s->state == SZ_STARTING &&
+                       s->type == SZ_TYPE_NOTIFY) {
+                if (notify_file_ready(s->pid)) {
+                    s->state = SZ_RUNNING;
+                    unlink_notify_file(s->pid);
+                    syslog_service_event(s, "notify ready");
+                }
+            } else if (s->state == SZ_STARTING &&
+                       s->type == SZ_TYPE_SIMPLE &&
                        now - s->start_tick >= SZ_START_GRACE_MS) {
                 s->state = SZ_RUNNING;
             } else if (s->state == SZ_STOPPING && !s->stop_force_sent &&
@@ -1081,10 +1192,16 @@ static int wait_service_state(struct sz_service *s, unsigned long timeout_ms)
         if (s->state == SZ_RUNNING) {
             return 0;
         }
-        if (s->state != SZ_STARTING) {
-            return -1;
+        if (s->type == SZ_TYPE_ONESHOT && s->state == SZ_STOPPED &&
+            s->exit_code == 0 && s->last_status == 0 &&
+            s->error[0] == '\0') {
+            return 0;
         }
-        sleep_ms(10);
+        if (s->state == SZ_STARTING || s->state == SZ_STOPPING) {
+            sleep_ms(10);
+            continue;
+        }
+        return -1;
     }
     return -1;
 }
@@ -1232,6 +1349,10 @@ static int stop_service(struct sz_service *s)
         return -1;
     }
     if (s->pid <= 0) {
+        if (s->type == SZ_TYPE_ONESHOT && s->state == SZ_RUNNING &&
+            s->stop_argc > 0) {
+            (void)run_execstop(s);
+        }
         s->restart_pending = 0;
         s->state = SZ_STOPPED;
         s->error[0] = '\0';

@@ -1,0 +1,12 @@
+[Service]
+Name=Oneshot Test
+Description=Completes once and remains active
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/systemz-test oneshot-ok
+ExecStop=/bin/systemz-test mark oneshot-stop
+Restart=no
+Enabled=no
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

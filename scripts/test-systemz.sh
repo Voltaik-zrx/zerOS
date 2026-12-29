@@ -20,7 +20,7 @@ DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
 
 run_qemu() {
     local out="$1"; shift
-    timeout 30 qemu-system-x86_64 -cdrom "$ISO" "$@" -m 64M \
+    timeout 60 qemu-system-x86_64 -cdrom "$ISO" "$@" -m 64M \
         -serial stdio -monitor none -display none -no-reboot >"$out" 2>&1 || true
 }
 
@@ -52,6 +52,19 @@ run_qemu() {
     printf 'run systemz status crash\n'; sleep 0.5
     printf 'run systemz start clean\n'; sleep 0.6
     printf 'run systemz status clean\n'; sleep 0.5
+    printf 'run systemz start notify\n'; sleep 0.6
+    printf 'run systemz status notify\n'; sleep 0.5
+    printf 'run systemz stop notify\n'; sleep 0.5
+    printf 'run systemz start notify-timeout\n'; sleep 1.6
+    printf 'run systemz status notify-timeout\n'; sleep 0.5
+    printf 'run cat /var/log/systemz/systemz.log\n'; sleep 0.4
+    printf 'run systemz start oneshot\n'; sleep 0.6
+    printf 'run systemz status oneshot\n'; sleep 0.5
+    printf 'run systemz stop oneshot\n'; sleep 1.0
+    printf 'run systemz status oneshot\n'; sleep 0.5
+    printf 'run cat /run/systemz/order.txt\n'; sleep 0.4
+    printf 'run systemz start oneshot-fail\n'; sleep 0.6
+    printf 'run systemz status oneshot-fail\n'; sleep 0.5
     printf 'run systemz start ignore\n'; sleep 0.4
     printf 'run systemz stop ignore\n'; sleep 1.7
     printf 'run systemz status ignore\n'; sleep 0.5
@@ -185,6 +198,44 @@ clean = section("service: clean")
 if "state: STOPPED" not in clean or "exit_code: 0" not in clean or "restarts: 0" not in clean:
     raise SystemExit("FAIL: clean service did not stop cleanly without restart")
 ok("on-failure does not restart a clean exit")
+
+notif = section("service: notify")
+if "state: RUNNING" not in notif[:300] or "user: 0" not in notif[:300]:
+    raise SystemExit("FAIL: notify service did not become RUNNING")
+has("started notify")
+has("stopped notify")
+nlog = block("run cat /var/log/systemz/systemz.log",
+             text.find("run systemz status notify"))
+if "notify ready notify" not in nlog:
+    raise SystemExit("FAIL: notify readiness was not logged")
+ok("Type=notify waits for READY=1 and logs notify ready")
+
+nto = section("service: notify-timeout")
+if "state: FAILED" not in nto[:400] or "error: start timeout" not in nto[:400]:
+    raise SystemExit("FAIL: notify-timeout did not end FAILED with start timeout")
+if "start failed: failed to start notify-timeout: start timeout" not in text:
+    raise SystemExit("FAIL: notify-timeout start did not report start timeout")
+ok("Type=notify start timeout ends FAILED with start timeout")
+
+one = block("run systemz status oneshot")
+if "state: RUNNING" not in one or "pid: -1" not in one or "exit_code: 0" not in one:
+    raise SystemExit("FAIL: RemainAfterExit oneshot did not become RUNNING pid=-1")
+has("started oneshot")
+has("stopped oneshot")
+one_stop = block("run systemz status oneshot", text.find(one) + len(one))
+if "state: STOPPED" not in one_stop:
+    raise SystemExit("FAIL: oneshot did not STOP after stop")
+order = block("run cat /run/systemz/order.txt")
+if "oneshot-stop" not in order:
+    raise SystemExit("FAIL: oneshot ExecStop marker missing")
+ok("Type=oneshot RemainAfterExit stays RUNNING and stop runs ExecStop")
+
+ofail = section("service: oneshot-fail")
+if "state: FAILED" not in ofail[:400] or "exit_code: 9" not in ofail[:400]:
+    raise SystemExit("FAIL: oneshot-fail did not end FAILED exit_code 9")
+if "start failed: failed to start oneshot-fail" not in text:
+    raise SystemExit("FAIL: oneshot-fail start did not fail")
+ok("Type=oneshot failure ends FAILED and start reports failure")
 
 ignore = section("service: ignore")
 if "state: STOPPED" not in ignore or "stopped ignore" not in text:

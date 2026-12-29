@@ -1,0 +1,10 @@
+[Service]
+Name=Notify Readiness Test
+Description=Sends READY=1 after a short delay
+Type=notify
+ExecStart=/bin/systemz-test notify 150
+Restart=no
+Enabled=no
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

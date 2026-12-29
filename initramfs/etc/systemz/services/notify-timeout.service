@@ -1,0 +1,10 @@
+[Service]
+Name=Notify Timeout Test
+Description=Never sends readiness before the start timeout
+Type=notify
+ExecStart=/bin/systemz-test notify-timeout
+Restart=no
+Enabled=no
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

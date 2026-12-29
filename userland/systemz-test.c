@@ -11,6 +11,13 @@ static void say(const char *a, const char *b)
     putchar('\n');
 }
 
+static void append_str(char *dst, int *pos, const char *s)
+{
+    while (*s != '\0') {
+        dst[(*pos)++] = *s++;
+    }
+}
+
 static void append_line(const char *path, const char *tag)
 {
     int fd = open(path, ZO_CREAT | ZO_WRONLY | ZO_APPEND);
@@ -186,6 +193,72 @@ int main(int argc, char **argv)
         }
         say("stale-files", "written");
         return 0;
+    }
+
+    if (strcmp(mode, "notify") == 0) {
+        unsigned int delay = 150;
+        if (arg != 0) {
+            unsigned int value = 0;
+            const char *p = arg;
+            while (*p >= '0' && *p <= '9') {
+                value = value * 10 + (unsigned int)(*p - '0');
+                p++;
+            }
+            if (p != arg && *p == '\0') {
+                delay = value;
+            }
+        }
+        say("notify", "waiting");
+        sleep_ms(delay);
+        char path[64];
+        int pos = 0;
+        append_str(path, &pos, "/run/systemz/notify/");
+        char digits[16];
+        int nd = 0;
+        int pid = getpid();
+        if (pid <= 0) {
+            pid = 0;
+        }
+        if (pid == 0) {
+            digits[nd++] = '0';
+        } else {
+            while (pid > 0 && nd < (int)sizeof(digits)) {
+                digits[nd++] = (char)('0' + (pid % 10));
+                pid /= 10;
+            }
+        }
+        for (int i = nd - 1; i >= 0; i--) {
+            path[pos++] = digits[i];
+        }
+        append_str(path, &pos, ".ready");
+        path[pos] = '\0';
+        int fd = open(path, ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+        if (fd >= 0) {
+            (void)write(fd, "READY=1\n", 8);
+            close(fd);
+            say("notify", "ready");
+        } else {
+            say("notify", "write-failed");
+        }
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "notify-timeout") == 0) {
+        say("notify-timeout", "waiting");
+        for (;;) {
+            sleep_ms(1000);
+        }
+    }
+    if (strcmp(mode, "oneshot-ok") == 0) {
+        say("oneshot-ok", "running");
+        sleep_ms(150);
+        say("oneshot-ok", "done");
+        return 0;
+    }
+    if (strcmp(mode, "oneshot-fail") == 0) {
+        say("oneshot-fail", "failing");
+        return 9;
     }
     say("unknown-mode", mode);
     return 2;

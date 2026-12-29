@@ -100,6 +100,13 @@ void vfs_init(void)
     root_node->capacity = 0;
     root_node->data_owned = 0;
     root_node->writable = 0;
+    root_node->device = VFS_DEVICE_NONE;
+    root_node->owner_uid = 0;
+    root_node->owner_pid = 0;
+    root_node->mount = NULL;
+    root_node->fs_index = 0;
+    root_node->open_refs = 0;
+    root_node->unlinked = 0;
 }
 
 struct vfs_node *vfs_root(void)
@@ -172,6 +179,12 @@ void ramfs_init(void)
         } else {
             kprintf("[vfs] writable ramfs ready at /run/systemz/ipc\n");
         }
+        if (run_sz == NULL ||
+            vfs_add_node(run_sz, "notify", ZDT_DIR, NULL, 0, 1) == NULL) {
+            kprintf("[vfs] warning: cannot create /run/systemz/notify\n");
+        } else {
+            kprintf("[vfs] writable ramfs ready at /run/systemz/notify\n");
+        }
     }
     struct vfs_node *var = vfs_add_node(root_node, "var", ZDT_DIR, NULL, 0, 1);
     struct vfs_node *var_log = NULL;
@@ -241,6 +254,8 @@ static struct vfs_node *vfs_add_node_impl(struct vfs_node *dir,
     node->type = type;
     node->writable = writable;
     node->device = VFS_DEVICE_NONE;
+    node->owner_uid = 0;
+    node->owner_pid = 0;
     node->data = (type == ZDT_FILE) ? data : NULL;
     node->size = (type == ZDT_FILE) ? size : 0;
     node->capacity = (type == ZDT_FILE) ? size : 0;
@@ -251,6 +266,8 @@ static struct vfs_node *vfs_add_node_impl(struct vfs_node *dir,
     node->children = NULL;
     node->next = NULL;
     node->txn_next = NULL;
+    node->open_refs = 0;
+    node->unlinked = 0;
 
     if (dir->children == NULL) {
         dir->children = node;
@@ -284,6 +301,19 @@ struct vfs_node *vfs_create_file(struct vfs_node *parent, const char *name)
     }
     if (!parent->writable) return NULL;
     return vfs_add_node(parent, name, ZDT_FILE, NULL, 0, 1);
+}
+
+void vfs_settle_unlinked_node(struct vfs_node *node)
+{
+    if (node == NULL || !node->unlinked || node->parent != NULL ||
+        node->open_refs != 0) {
+        return;
+    }
+    if (node->data_owned && node->data != NULL) {
+        kfree((void *)node->data);
+    }
+    node->data = NULL;
+    kfree(node);
 }
 
 int vfs_truncate_node(struct vfs_node *node)

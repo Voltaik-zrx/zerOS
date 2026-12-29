@@ -44,6 +44,7 @@ struct task {
     int sid;
     enum task_state state;
     int is_user;
+    unsigned int uid;
     int exit_code;
     int stop_signal;
     int quantum;
@@ -132,6 +133,7 @@ void proc_init(void)
     current->sid = 0;
     current->state = TASK_RUNNING;
     current->is_user = 0;
+    current->uid = 0;
     current->cr3 = vmm_kernel_pml4();
     current->kstack_top = (uint64_t)(uintptr_t)stack_top;
     current->cwd = vfs_root();
@@ -175,6 +177,7 @@ static struct task *prepare_task_slot(const char *name, uint64_t cr3,
         ? t->pid : current->sid;
     t->state = TASK_RUNNABLE;
     t->is_user = 1;
+    t->uid = (current != NULL) ? current->uid : 0;
     t->cr3 = cr3;
     t->kstack_base = kstack;
     t->kstack_top = align_down_u64((uint64_t)(uintptr_t)(kstack + TASK_KSTACK_SIZE), 16);
@@ -688,6 +691,7 @@ int proc_fork(struct regs *r)
     child->ppid = current->pid;
     child->pgid = current->pgid;
     child->sid = current->sid;
+    child->uid = current->uid;
     child->cwd = current->cwd;
     child->brk_start = current->brk_start;
     child->brk_cur = current->brk_cur;
@@ -881,6 +885,26 @@ int proc_getppid(void)
     return current ? current->ppid : -1;
 }
 
+int proc_getuid(void)
+{
+    return current ? (int)current->uid : 0;
+}
+
+int proc_setuid(unsigned int uid)
+{
+    if (current == NULL || !current->is_user) {
+        return -ZE_INVAL;
+    }
+    if (current->uid != 0) {
+        return uid == current->uid ? 0 : -ZE_PERM;
+    }
+    if (uid > 65535u) {
+        return -ZE_INVAL;
+    }
+    current->uid = uid;
+    return 0;
+}
+
 static int process_control_visible(const struct task *t)
 {
     return t != NULL && (t == current || current->pid == 1 ||
@@ -956,13 +980,19 @@ int proc_setsid(void)
     if (current == NULL || current->pid == 0 || current->pgid == current->pid) {
         return -ZE_PERM;
     }
+    int old_sid = current->sid;
     current->sid = current->pid;
     current->pgid = current->pid;
-    if (console_sid < 0) {
+    if (old_sid == 0 || console_sid < 0) {
         console_sid = current->sid;
         console_fg_pgid = current->pgid;
     }
     return current->sid;
+}
+
+int proc_console_user_claimed(void)
+{
+    return console_sid >= 0;
 }
 
 int proc_sigaction(int sig, const struct zeros_sigaction *action,
@@ -1043,9 +1073,14 @@ int proc_kill(int pid, int sig)
         return -ZE_INVAL;
     }
     int found = 0;
+    int forbidden = 0;
+    int root = current->uid == 0;
     if (pid > 0) {
         struct task *t = find_task(pid);
         if (!process_control_visible(t) || t->pid == 0) {
+            return -ZE_PERM;
+        }
+        if (!root && t->uid != current->uid) {
             return -ZE_PERM;
         }
         if (t->state == TASK_ZOMBIE) {
@@ -1066,13 +1101,20 @@ int proc_kill(int pid, int sig)
                 t->pgid != pgid || !process_control_visible(t)) {
                 continue;
             }
+            if (!root && t->uid != current->uid) {
+                forbidden = 1;
+                continue;
+            }
             found = 1;
             if (sig != 0) {
                 queue_signal(t, sig);
             }
         }
     }
-    return found ? 0 : -ZE_SRCH;
+    if (found) {
+        return 0;
+    }
+    return forbidden ? -ZE_PERM : -ZE_SRCH;
 }
 
 int proc_signal_pending(void)
@@ -1445,6 +1487,25 @@ void proc_wake_channel(const void *channel)
     if (flags & (1ULL << 9)) {
         __asm__ volatile("sti" ::: "memory");
     }
+}
+
+int proc_node_referenced(const struct vfs_node *node)
+{
+    if (node == NULL) {
+        return 0;
+    }
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_UNUSED) {
+            continue;
+        }
+        for (int fd = 0; fd < ZEROS_MAX_FDS; fd++) {
+            struct file *f = tasks[i].fds[fd];
+            if (f != NULL && f->type == FILE_TYPE_NODE && f->node == node) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 struct vfs_node *proc_cwd_node(void)

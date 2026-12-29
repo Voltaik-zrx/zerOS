@@ -25,6 +25,8 @@ void proc_user_exception(struct regs *r) __attribute__((noreturn));
 
 int proc_getpid(void);
 int proc_getppid(void);
+int proc_getuid(void);
+int proc_setuid(unsigned int uid);
 int proc_kill(int pid, int sig);
 int proc_sigaction(int sig, const struct zeros_sigaction *action,
                    struct zeros_sigaction *old_action);
@@ -38,6 +40,7 @@ int proc_setsid(void);
 int proc_tcgetpgrp(int fd);
 int proc_tcsetpgrp(int fd, int pgid);
 void proc_terminal_signal(int sig);
+int proc_console_user_claimed(void);
 void proc_yield(void);
 void proc_sleep(uint32_t ms);
 uint32_t proc_sleep_ms_to_ticks(uint32_t ms);
@@ -58,6 +61,7 @@ int copy_from_user(void *dst, uint64_t uaddr, size_t n);
 int copy_to_user(uint64_t uaddr, const void *src, size_t n);
 struct vfs_node *proc_cwd_node(void);
 int proc_chdir_node(struct vfs_node *node);
+int proc_node_referenced(const struct vfs_node *node);
 
 /* Scheduler hooks. */
 void sched_timer_tick(void);

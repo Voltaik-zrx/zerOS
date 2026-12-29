@@ -1624,6 +1624,11 @@ static int shell_read_line(void *user, char *buf, size_t cap)
     size_t len = 0;
     int esc = 0;
     for (;;) {
+        if (proc_console_user_claimed()) {
+            proc_yield();
+            __asm__ volatile("hlt" : : : "memory");
+            continue;
+        }
         int c = keyboard_getchar();
         if (c < 0) {
             c = serial_getchar();
@@ -1697,6 +1702,11 @@ void shell_run(void)
     print_prompt();
 
     for (;;) {
+        if (proc_console_user_claimed()) {
+            proc_yield();
+            __asm__ volatile("hlt" : : : "memory");
+            continue;
+        }
         int c;
         int got = 0;
 

@@ -17,6 +17,7 @@ struct file *file_alloc_node(struct vfs_node *node, int flags)
     f->flags = flags;
     f->offset = 0;
     f->node = node;
+    node->open_refs++;
     f->console_id = 0;
     return f;
 }
@@ -52,9 +53,16 @@ void file_put(struct file *f)
         f->refs--;
     }
     if (f->refs == 0) {
+        struct vfs_node *node = (f->type == FILE_TYPE_NODE) ? f->node : NULL;
         if (f->type == FILE_TYPE_PIPE_READ || f->type == FILE_TYPE_PIPE_WRITE) {
             pipe_file_release(f);
         }
         kfree(f);
+        if (node != NULL) {
+            if (node->open_refs > 0) {
+                node->open_refs--;
+            }
+            vfs_settle_unlinked_node(node);
+        }
     }
 }

@@ -27,6 +27,11 @@ int open(const char *path, int flags)
     return (int)syscall6(SYS_OPEN, (long)path, flags, 0, 0, 0, 0);
 }
 
+int unlink(const char *path)
+{
+    return (int)syscall6(SYS_UNLINK, (long)path, 0, 0, 0, 0, 0);
+}
+
 int close(int fd)
 {
     return (int)syscall6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
@@ -177,6 +182,16 @@ int getpid(void)
 int getppid(void)
 {
     return (int)syscall6(SYS_GETPPID, 0, 0, 0, 0, 0, 0);
+}
+
+unsigned int getuid(void)
+{
+    return (unsigned int)syscall6(SYS_GETUID, 0, 0, 0, 0, 0, 0);
+}
+
+int setuid(unsigned int uid)
+{
+    return (int)syscall6(SYS_SETUID, (long)uid, 0, 0, 0, 0, 0);
 }
 
 void yield(void)

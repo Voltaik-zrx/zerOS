@@ -39,6 +39,9 @@
 #define SYS_MOUNT     35
 #define SYS_REBOOT    36
 #define SYS_POWEROFF  37
+#define SYS_UNLINK    38
+#define SYS_GETUID    39
+#define SYS_SETUID    40
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0
@@ -143,6 +146,8 @@ struct zeros_stat {
     unsigned int type;
     unsigned int reserved;
     unsigned long size;
+    unsigned int owner_uid;
+    unsigned int owner_pid;
 };
 
 struct zeros_dirent {

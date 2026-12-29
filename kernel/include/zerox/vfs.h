@@ -37,6 +37,8 @@ struct vfs_node {
     uint32_t type;              /* ZDT_DIR / ZDT_FILE */
     uint32_t writable;
     uint32_t device;
+    uint32_t owner_uid;         /* creator uid, 0 for boot-created nodes */
+    uint32_t owner_pid;         /* creator pid, 0 for boot-created nodes */
     const uint8_t *data;        /* file bytes (read-only image or ramfs) */
     uint64_t size;
     uint64_t capacity;
@@ -47,6 +49,8 @@ struct vfs_node {
     struct vfs_node *children;
     struct vfs_node *next;
     struct vfs_node *txn_next; /* temporary link for atomic VFS mutations */
+    uint32_t open_refs;         /* live struct file references */
+    uint32_t unlinked;          /* detached from tree but still referenced */
 };
 
 void vfs_init(void);
@@ -79,6 +83,7 @@ void vfs_rollback_nodes(struct vfs_node *created);
 int vfs_lookup(struct vfs_node *base, const char *path, struct vfs_node **out);
 struct vfs_node *vfs_create_file(struct vfs_node *parent, const char *name);
 int vfs_truncate_node(struct vfs_node *node);
+void vfs_settle_unlinked_node(struct vfs_node *node);
 int64_t vfs_read_node(struct vfs_node *node, uint64_t off, void *buf, size_t len);
 int64_t vfs_write_node(struct vfs_node *node, uint64_t off, const void *buf,
                        size_t len);

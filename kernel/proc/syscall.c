@@ -253,6 +253,8 @@ static int64_t sys_read(int fd, uint64_t buf, size_t len)
     return (int64_t)done;
 }
 
+static int node_write_permitted(const struct vfs_node *node);
+
 static int64_t sys_write(int fd, uint64_t buf, size_t len)
 {
     if (len == 0) {
@@ -273,6 +275,9 @@ static int64_t sys_write(int fd, uint64_t buf, size_t len)
     }
     if (f->node->type == ZDT_DIR) {
         return -ZE_ISDIR;
+    }
+    if (!node_write_permitted(f->node)) {
+        return -ZE_PERM;
     }
     if (!f->node->writable) {
         return -ZE_ROFS;
@@ -320,6 +325,67 @@ static int create_path(const char *path, struct vfs_node **out)
     return *out == NULL ? -ZE_ROFS : 0;
 }
 
+static int node_write_permitted(const struct vfs_node *node)
+{
+    if (node == NULL) {
+        return 0;
+    }
+    if (node->device != VFS_DEVICE_NONE) {
+        return 1;
+    }
+    if (node->type != ZDT_FILE) {
+        return 1;
+    }
+    int uid = proc_getuid();
+    return uid == 0 || (unsigned int)uid == node->owner_uid;
+}
+
+static int64_t sys_unlink_path(const char *path)
+{
+    struct vfs_node *node = NULL;
+    int rc = vfs_lookup(proc_cwd_node(), path, &node);
+    if (rc != 0) {
+        return rc;
+    }
+    if (node == NULL) {
+        return -ZE_NOENT;
+    }
+    if (node->type == ZDT_DIR) {
+        return -ZE_ISDIR;
+    }
+    if (node->type != ZDT_FILE) {
+        return -ZE_ISDIR;
+    }
+    if (node->device != VFS_DEVICE_NONE || node->mount != NULL ||
+        !node->writable) {
+        return -ZE_ROFS;
+    }
+    struct vfs_node *parent = node->parent;
+    if (parent == NULL || parent->type != ZDT_DIR ||
+        parent->mount != NULL || !parent->writable) {
+        return -ZE_ROFS;
+    }
+    if (proc_getuid() != 0 &&
+        (unsigned int)proc_getuid() != node->owner_uid) {
+        return -ZE_PERM;
+    }
+    struct vfs_node **link = &parent->children;
+    while (*link != NULL && *link != node) {
+        link = &(*link)->next;
+    }
+    if (*link != node) {
+        return -ZE_NOENT;
+    }
+    *link = node->next;
+    node->next = NULL;
+    node->parent = NULL;
+    node->unlinked = 1;
+    if (!proc_node_referenced(node)) {
+        vfs_settle_unlinked_node(node);
+    }
+    return 0;
+}
+
 static int64_t sys_open(const char *path, int flags)
 {
     int acc = flags & ZO_ACCMODE;
@@ -327,14 +393,20 @@ static int64_t sys_open(const char *path, int flags)
         return -ZE_INVAL;
     }
     struct vfs_node *node = NULL;
+    int created = 0;
     int rc = vfs_lookup(proc_cwd_node(), path, &node);
     if (rc != 0) {
         if (rc == -ZE_NOENT && (flags & ZO_CREAT)) {
             rc = create_path(path, &node);
             if (rc != 0) return rc;
+            created = 1;
         } else {
             return rc;
         }
+    }
+    if (created) {
+        node->owner_uid = (unsigned int)proc_getuid();
+        node->owner_pid = (unsigned int)proc_getpid();
     }
     if (node->type == ZDT_DIR) {
         if (acc != ZO_RDONLY) {
@@ -344,6 +416,10 @@ static int64_t sys_open(const char *path, int flags)
             return -ZE_ISDIR;
         }
     } else {
+        int wants_write = (acc != ZO_RDONLY) || (flags & ZO_TRUNC);
+        if (wants_write && !node_write_permitted(node)) {
+            return -ZE_PERM;
+        }
         if (acc != ZO_RDONLY && !node->writable) {
             return -ZE_ROFS;
         }
@@ -452,6 +528,8 @@ static int64_t sys_stat_path(const char *path, uint64_t ubuf)
     st.type = node->type;
     st.reserved = 0;
     st.size = node->size;
+    st.owner_uid = node->owner_uid;
+    st.owner_pid = node->owner_pid;
     if (copy_to_user(ubuf, &st, sizeof(st)) != 0) {
         return -ZE_FAULT;
     }
@@ -793,6 +871,25 @@ void syscall_dispatch(struct regs *r)
             for (;;) {
                 __asm__ volatile("cli; hlt");
             }
+        }
+        break;
+    case SYS_UNLINK: {
+        char path[ZEROS_PATH_MAX];
+        if (copy_user_string(path, a1, sizeof(path)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = sys_unlink_path(path);
+        }
+        break;
+    }
+    case SYS_GETUID:
+        ret = proc_getuid();
+        break;
+    case SYS_SETUID:
+        if (a1 > 0xFFFFFFFFULL) {
+            ret = proc_getuid() == 0 ? -ZE_INVAL : -ZE_PERM;
+        } else {
+            ret = proc_setuid((unsigned int)a1);
         }
         break;
     default:

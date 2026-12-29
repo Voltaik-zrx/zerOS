@@ -1,0 +1,5 @@
+[Service]
+Name=Invalid Negative Delay Max
+ExecStart=/bin/systemz-test demo delaybad
+RestartDelayMax=-1
+Enabled=false

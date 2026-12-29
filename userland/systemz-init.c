@@ -7,6 +7,8 @@
 #define SZ_START_GRACE_MS 20UL
 #define SZ_RESTART_WINDOW_MS 30000UL
 #define SZ_RESTART_MAX 5
+#define SZ_RESTART_DELAY_MAX 600000UL
+#define SZ_RESTART_DELAY_MAX_DEFAULT 60000UL
 #define SZ_SERVICE_FILE_MAX 2048
 
 enum sz_state {
@@ -44,6 +46,7 @@ struct sz_service {
     int stop_argc;
     int restart_policy;
     unsigned long restart_delay_ms;
+    unsigned long restart_delay_max_ms;
     unsigned int uid;
     int type;
     int remain_after_exit;
@@ -498,11 +501,18 @@ static int parse_service_file(struct sz_service *s, const char *data,
             }
         } else if (sz_strcmp(key, "RestartDelay") == 0) {
             unsigned long v = 0;
-            if (sz_parse_uint(value, 600000UL, &v) != 0) {
+            if (sz_parse_uint(value, SZ_RESTART_DELAY_MAX, &v) != 0) {
                 parse_error(s, line_no, "invalid RestartDelay");
                 return -1;
             }
             s->restart_delay_ms = v;
+        } else if (sz_strcmp(key, "RestartDelayMax") == 0) {
+            unsigned long v = 0;
+            if (sz_parse_uint(value, SZ_RESTART_DELAY_MAX, &v) != 0) {
+                parse_error(s, line_no, "invalid RestartDelayMax");
+                return -1;
+            }
+            s->restart_delay_max_ms = v;
         } else if (sz_strcmp(key, "Enabled") == 0) {
             if (sz_strcmp(value, "true") == 0 || sz_strcmp(value, "yes") == 0 ||
                 sz_strcmp(value, "1") == 0) {
@@ -720,6 +730,7 @@ static void load_services(void)
             sz_strcpy(s->name, id, sizeof(s->name));
             sz_strcpy(s->working_dir, "/", sizeof(s->working_dir));
             s->restart_delay_ms = 100;
+            s->restart_delay_max_ms = SZ_RESTART_DELAY_MAX_DEFAULT;
             s->uid = 0;
             s->type = SZ_TYPE_SIMPLE;
             s->remain_after_exit = 0;
@@ -1033,6 +1044,30 @@ static int spawn_service(struct sz_service *s)
     return 0;
 }
 
+static unsigned long restart_delay_for_attempt(const struct sz_service *s,
+                                               int attempt)
+{
+    unsigned long delay = s->restart_delay_ms;
+    if (delay == 0) {
+        return 0;
+    }
+    unsigned long max = s->restart_delay_max_ms;
+    if (delay > max) {
+        delay = max;
+    }
+    for (int i = 1; i < attempt; i++) {
+        if (delay >= max || delay > max / 2) {
+            delay = max;
+            break;
+        }
+        delay *= 2;
+    }
+    if (delay > max) {
+        delay = max;
+    }
+    return delay;
+}
+
 static void handle_service_exit(struct sz_service *s, int status)
 {
     s->last_status = status;
@@ -1094,11 +1129,18 @@ static void handle_service_exit(struct sz_service *s, int status)
         } else {
             s->restart_count++;
             s->window_restarts++;
+            unsigned long delay =
+                restart_delay_for_attempt(s, s->window_restarts);
             s->state = SZ_FAILED;
             s->restart_pending = 1;
-            s->restart_at = now + s->restart_delay_ms;
+            s->restart_at = now + delay;
             set_error(s, "restart scheduled");
-            syslog_service_event(s, "restart scheduled");
+            char ev[80];
+            struct sz_buf eb;
+            sz_buf_init(&eb, ev, sizeof(ev));
+            sz_buf_puts(&eb, "restart scheduled delay=");
+            sz_buf_put_ulong(&eb, delay);
+            syslog_service_event(s, ev);
         }
         return;
     }

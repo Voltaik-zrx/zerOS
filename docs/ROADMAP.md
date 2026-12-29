@@ -79,7 +79,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `Type=notify` readiness protokolü (`/run/systemz/notify/<pid>.ready`, `READY=1`, `notify ready`, timeout `start timeout`) ve `Type=oneshot` / `RemainAfterExit` yaşam döngüsü
 - [x] `systemz-recovery` root kurtarma kabuğu, `systemz recover` IPC komutu, kurtarma modunda otomatik başlatma ve konsol sahiplenme/devri
 - [x] Genişletilmiş `scripts/test-systemz.sh` QEMU testleri: sürüm, notify/oneshot, UID yetkileri, IPC temizliği, kurtarma kabuğu ve konsol dönüşü
-- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), kalıcı disk logları ve log boyut kotası, `RestartDelay` üst sınırı/backoff, boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri
+- [x] `RestartDelay` exponential backoff ve `RestartDelayMax` üst sınırı (varsayılan 60000 ms, 0..600000 aralığı, `RestartDelay=0` sabit sıfır, pencere/elle başlatmada sıfırlama, `restart scheduled delay=<ms>` logu) ve QEMU backoff testi
+- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), kalıcı disk logları ve log boyut kotası, boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

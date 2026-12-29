@@ -1,0 +1,11 @@
+[Service]
+Name=Backoff Restart Test
+Description=Restarts with exponential delay capped by RestartDelayMax
+ExecStart=/bin/systemz-test fail backoff
+Restart=on-failure
+RestartDelay=50
+RestartDelayMax=120
+Enabled=false
+WorkingDirectory=/
+StandardOutput=log
+StandardError=log

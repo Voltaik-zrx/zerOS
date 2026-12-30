@@ -264,6 +264,45 @@ int main(void)
     if (open("/etc/new-file", ZO_CREAT | ZO_WRONLY) != -ZE_ROFS) {
         fail("read-only filesystem create protection");
     }
+    fd = open("/tmp/rename-source", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+    int target_fd = open("/tmp/rename-target", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+    if (fd < 0 || target_fd < 0 || write(fd, "source", 6) != 6 ||
+        write(target_fd, "target", 6) != 6 || lseek(fd, 0, ZSEEK_SET) != 0 ||
+        lseek(target_fd, 0, ZSEEK_SET) != 0) {
+        fail("rename setup");
+    }
+    if (rename("/tmp/rename-source", "/tmp/rename-moved") != 0 ||
+        stat("/tmp/rename-source", &info) != -ZE_NOENT) {
+        fail("rename success and old name removal");
+    }
+    int moved_fd = open("/tmp/rename-moved", ZO_RDONLY);
+    if (moved_fd < 0 || read(moved_fd, buf, 6) != 6 ||
+        memcmp(buf, "source", 6) != 0) {
+        fail("rename readback");
+    }
+    close(moved_fd);
+    if (rename("/tmp/rename-moved", "/tmp/rename-target") != 0 ||
+        stat("/tmp/rename-moved", &info) != -ZE_NOENT ||
+        read(target_fd, buf, 6) != 6 || memcmp(buf, "target", 6) != 0 ||
+        read(fd, buf, 6) != 6 || memcmp(buf, "source", 6) != 0) {
+        fail("rename overwrite and open fd safety");
+    }
+    close(fd);
+    close(target_fd);
+    moved_fd = open("/tmp/rename-target", ZO_RDONLY);
+    if (moved_fd < 0 || read(moved_fd, buf, 6) != 6 ||
+        memcmp(buf, "source", 6) != 0) {
+        fail("rename overwrite readback");
+    }
+    close(moved_fd);
+    if (rename("/tmp/no-rename-source", "/tmp/no-rename-target") != -ZE_NOENT ||
+        rename("/tmp", "/tmp/rename-dir") != -ZE_ISDIR ||
+        rename("/tmp/rename-target", "/tmp/../etc/renamed") != -ZE_INVAL ||
+        rename("/disk/readme.txt", "/disk/renamed.txt") != -ZE_ROFS ||
+        rename("/tmp/rename-target", "/etc/renamed") != -ZE_INVAL) {
+        fail("rename error cases");
+    }
+    puts("init: writable ramfs rename and fd safety ok\n");
     puts("init: writable ramfs ok\n");
 
     char cwd[ZEROS_PATH_MAX];

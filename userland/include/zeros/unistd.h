@@ -9,6 +9,7 @@ long write(int fd, const void *buf, unsigned long len);
 long read(int fd, void *buf, unsigned long len);
 int open(const char *path, int flags);
 int unlink(const char *path);
+int rename(const char *oldpath, const char *newpath);
 int close(int fd);
 int dup(int fd);
 int dup2(int oldfd, int newfd);

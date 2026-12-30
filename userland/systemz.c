@@ -17,7 +17,7 @@ static void usage(void)
 {
     puts("usage: systemz <command> [service]\n");
     puts("  start|stop|restart|status|enable|disable <service>\n");
-    puts("  list\n  version\n  journal\n  recover\n  reboot\n  poweroff\n");
+    puts("  list\n  version\n  journal [PAGE]\n  recover\n  reboot\n  poweroff\n");
 }
 
 static int command_needs_arg(const char *cmd)
@@ -115,7 +115,19 @@ int main(int argc, char **argv)
         usage();
         return 2;
     }
-    if (command_needs_arg(cmd)) {
+    if (sz_strcmp(cmd, "journal") == 0) {
+        if (argc > 3) {
+            puts("systemz: unexpected argument\n");
+            return 2;
+        }
+        if (argc == 3) {
+            unsigned long page = 0;
+            if (sz_parse_uint(argv[2], 999999UL, &page) != 0 || page == 0) {
+                puts("systemz: invalid journal page\n");
+                return 2;
+            }
+        }
+    } else if (command_needs_arg(cmd)) {
         if (argc < 3) {
             puts("systemz: missing service name\n");
             return 2;
@@ -140,7 +152,11 @@ int main(int argc, char **argv)
     sz_buf_put_ulong(&tb, t);
     sz_strcpy(req.cmd, cmd, sizeof(req.cmd));
     if (argc >= 3) {
-        sz_normalize_service_name(argv[2], req.arg, sizeof(req.arg));
+        if (sz_strcmp(cmd, "journal") == 0) {
+            sz_strcpy(req.arg, argv[2], sizeof(req.arg));
+        } else {
+            sz_normalize_service_name(argv[2], req.arg, sizeof(req.arg));
+        }
     }
     char req_text[256];
     if (sz_make_request(req_text, sizeof(req_text), &req) != 0) {

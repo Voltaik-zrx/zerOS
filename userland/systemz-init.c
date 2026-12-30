@@ -7,6 +7,7 @@
 #define SZ_JOURNAL_LIMIT 1400UL
 #define SZ_JOURNAL_FILE_MAX 3584UL
 #define SZ_JOURNAL_BUF (SZ_JOURNAL_LIMIT + 256UL)
+#define SZ_JOURNAL_PAGE_LINES 10UL
 #define SZ_START_TIMEOUT_MS 1000UL
 #define SZ_STOP_TIMEOUT_MS 1000UL
 #define SZ_START_GRACE_MS 20UL
@@ -102,6 +103,37 @@ static unsigned long journal_len;
 static int journal_loaded;
 static int orphan_reaped;
 static char op_error[128];
+
+static int cmdline_requests_recovery(void)
+{
+    int fd = open("/proc/cmdline", ZO_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    char cmdline[256];
+    long n = read(fd, cmdline, sizeof(cmdline) - 1);
+    close(fd);
+    if (n <= 0) {
+        return 0;
+    }
+    cmdline[n] = '\0';
+    const char token[] = "systemz.recovery=1";
+    char *p = cmdline;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+            p++;
+        }
+        char *start = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+            p++;
+        }
+        if ((unsigned long)(p - start) == sizeof(token) - 1 &&
+            sz_strncmp(start, token, sizeof(token) - 1) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 #define SZ_STALE_TTL_MS 10000UL
 #define SZ_STALE_ORPHAN_GRACE_MS 1000UL
@@ -1812,6 +1844,52 @@ static int handle_request(const struct sz_request *req, struct sz_buf *body)
             sz_buf_puts(body, "journal unavailable\n");
             return 1;
         }
+        if (req->arg[0] != '\0') {
+            unsigned long page = 0;
+            if (sz_parse_uint(req->arg, 999999UL, &page) != 0 || page == 0) {
+                sz_buf_puts(body, "invalid journal page\n");
+                return 1;
+            }
+            unsigned long lines = 0;
+            for (unsigned long i = 0; i < journal_len; i++) {
+                if (journal_buf[i] == '\n') {
+                    lines++;
+                }
+            }
+            unsigned long total = (lines + SZ_JOURNAL_PAGE_LINES - 1) /
+                                  SZ_JOURNAL_PAGE_LINES;
+            if (total == 0) {
+                total = 1;
+            }
+            if (page > total) {
+                sz_buf_puts(body, "invalid journal page\n");
+                return 1;
+            }
+            sz_buf_puts(body, "journal page ");
+            sz_buf_put_ulong(body, page);
+            sz_buf_putc(body, '/');
+            sz_buf_put_ulong(body, total);
+            sz_buf_putc(body, '\n');
+            if (lines == 0) {
+                sz_buf_puts(body, "journal empty\n");
+                return 0;
+            }
+            unsigned long first_line = (page - 1) * SZ_JOURNAL_PAGE_LINES;
+            unsigned long last_line = first_line + SZ_JOURNAL_PAGE_LINES;
+            unsigned long line = 0;
+            for (unsigned long i = 0; i < journal_len; i++) {
+                if (line >= first_line && line < last_line) {
+                    sz_buf_putc(body, journal_buf[i]);
+                }
+                if (journal_buf[i] == '\n') {
+                    line++;
+                    if (line >= last_line) {
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
         if (journal_len == 0) {
             sz_buf_puts(body, "journal empty\n");
         } else {
@@ -2343,6 +2421,12 @@ int main(void)
         persist_available = 0;
         syslog_line("persistent storage unavailable; continuing without it");
         console_line("[systemz] persistent storage unavailable", 0, 0);
+    }
+    int cmdline_recovery = cmdline_requests_recovery();
+    if (cmdline_recovery) {
+        recovery_mode = 1;
+        syslog_line("recovery requested via cmdline; services not auto-started");
+        console_line("[systemz] ", "recovery requested via cmdline", 0);
     }
     load_services();
     validate_dependency_graph();

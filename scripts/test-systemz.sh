@@ -50,6 +50,7 @@ run_qemu() {
     printf 'run systemz start cycle-a\n'; sleep 0.4
     printf 'run systemz start crash\n'; sleep 1.4
     printf 'run systemz status crash\n'; sleep 0.5
+    printf 'run systemz start backoff\n'; sleep 0.3
     printf 'run systemz start clean\n'; sleep 0.6
     printf 'run systemz status clean\n'; sleep 0.5
     printf 'run systemz start notify\n'; sleep 0.6
@@ -57,6 +58,7 @@ run_qemu() {
     printf 'run systemz stop notify\n'; sleep 0.5
     printf 'run systemz start notify-timeout\n'; sleep 1.6
     printf 'run systemz status notify-timeout\n'; sleep 0.5
+    printf 'run systemz status backoff\n'; sleep 0.5
     printf 'run cat /var/log/systemz/systemz.log\n'; sleep 0.4
     printf 'run systemz start oneshot\n'; sleep 0.6
     printf 'run systemz status oneshot\n'; sleep 0.5
@@ -154,6 +156,8 @@ if not (0 <= a < b):
     raise SystemExit("FAIL: dependency boot order dep-a before dep-b not observed")
 ok("After/Requires ordering starts dep-a before dep-b")
 has("invalid config invalid")
+has_regex(r"invalid config delaybad: line \d+: invalid RestartDelayMax")
+has_regex(r"invalid config delaybad2: line \d+: invalid RestartDelayMax")
 has("dependency cycle involving cycle-a")
 ok("invalid configs and dependency cycles are reported")
 has("persistent storage mounted at /persist")
@@ -198,6 +202,22 @@ crash = section("service: crash")
 if "state: FAILED" not in crash or "restarts: 5" not in crash or "restart limit reached" not in crash:
     raise SystemExit("FAIL: crash service did not hit restart limit")
 ok("Restart=on-failure restarts and restart-storm limit stops at 5")
+
+backoff = section("service: backoff")
+if "state: FAILED" not in backoff or "restarts: 5" not in backoff or "restart limit reached" not in backoff:
+    raise SystemExit("FAIL: backoff service did not hit restart limit")
+bo_log = block("run cat /var/log/systemz/systemz.log",
+               text.find("run systemz status backoff"))
+for marker in ("restart scheduled delay=50 backoff",
+               "restart scheduled delay=100 backoff",
+               "restart scheduled delay=120 backoff"):
+    if marker not in bo_log:
+        raise SystemExit(f"FAIL: missing backoff schedule marker {marker!r}")
+if "restart scheduled delay=240 backoff" in bo_log:
+    raise SystemExit("FAIL: backoff exceeded RestartDelayMax cap")
+if "restart scheduled delay=0 crash" not in bo_log:
+    raise SystemExit("FAIL: zero RestartDelay did not stay at zero")
+ok("RestartDelay doubles per attempt, caps at RestartDelayMax, and zero stays zero")
 
 clean = section("service: clean")
 if "state: STOPPED" not in clean or "exit_code: 0" not in clean or "restarts: 0" not in clean:

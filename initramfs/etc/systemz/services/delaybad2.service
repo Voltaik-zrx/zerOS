@@ -1,0 +1,5 @@
+[Service]
+Name=Invalid Garbage Delay Max
+ExecStart=/bin/systemz-test demo delaybad2
+RestartDelayMax=abc
+Enabled=false

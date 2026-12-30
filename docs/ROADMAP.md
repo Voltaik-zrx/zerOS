@@ -64,7 +64,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] 64 KiB RAM disk (`/dev/ram0`, bayt erişimi, `O_TRUNC` sıfırlama ve sınır testleri; sektör API'si)
 - [x] Blok aygıt katmanı (`ram0`, `ata0`, `ata1`; sınır denetimli 512 baytlık sektör G/Ç, RAM disk öz testi; Zerofs disk mount'u bu katmandan okur)
 - [x] Yazılabilir disk dosya sistemi (ZRWFS1: 512 baytlık sektörler, süperblok + 16 girişlik tablo + dosya başına 7 sektörlük sabit yuva; `mount` sihre göre Zerofs/ZRWFS seçer, `O_CREAT`/`O_TRUNC`/append/yazma disk sektörlerine geri yazar; ring-3 mount, kapasite ve yeniden mount kalıcılık testleri)
-- [ ] Dosya sistemi sertleştirme: `unlink`/`rename`, alt dizinler, atomik metadata güncellemesi ve bölüm başına tek yazılabilir mount denetimi
+- [x] ZRWFS bölüm başına tek yazılabilir mount denetimi (`-ZE_BUSY`, ring-3 ve SystemZ QEMU kapsamı)
+- [ ] Dosya sistemi sertleştirme: `unlink`/`rename`, alt dizinler ve atomik metadata güncellemesi
 
 ## M3.5 — SystemZ PID 1 init ve servis yöneticisi (SystemZ 1.1 tamamlandı, 2026-12-29)
 

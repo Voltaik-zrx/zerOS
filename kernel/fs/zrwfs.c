@@ -23,7 +23,36 @@ struct zrwfs_mount {
     uint32_t part_lba;
     uint32_t total_blocks;
     uint32_t file_count;
+    struct zrwfs_mount *next;
 };
+
+/* Mounts have no unmount path, so successful entries stay registered. */
+static struct zrwfs_mount *zrwfs_mounts;
+
+static int mount_reserve(struct zrwfs_mount *m)
+{
+    for (struct zrwfs_mount *it = zrwfs_mounts; it != NULL; it = it->next) {
+        if (it->dev == m->dev && it->part_lba == m->part_lba) {
+            return -ZE_BUSY;
+        }
+    }
+    m->next = zrwfs_mounts;
+    zrwfs_mounts = m;
+    return 0;
+}
+
+static void mount_release(struct zrwfs_mount *m)
+{
+    struct zrwfs_mount **link = &zrwfs_mounts;
+    while (*link != NULL && *link != m) {
+        link = &(*link)->next;
+    }
+    if (*link == m) {
+        *link = m->next;
+    }
+    kfree(m->image);
+    kfree(m);
+}
 
 static uint32_t le32(const uint8_t *p)
 {
@@ -290,24 +319,27 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
     if (m == NULL) {
         return -ZE_NOMEM;
     }
+    m->dev = dev;
+    m->part_lba = part_lba;
+    int reserve = mount_reserve(m);
+    if (reserve != 0) {
+        kfree(m);
+        return reserve;
+    }
     uint32_t bytes = part_sectors * ZRWFS_BLOCK_SIZE;
     m->image = kmalloc(bytes);
     if (m->image == NULL) {
-        kfree(m);
+        mount_release(m);
         return -ZE_NOMEM;
     }
     if (block_read(dev, part_lba, part_sectors, m->image) != 0) {
-        kfree(m->image);
-        kfree(m);
+        mount_release(m);
         return -ZE_IO;
     }
     if (validate_superblock(m->image, part_sectors) != 0) {
-        kfree(m->image);
-        kfree(m);
+        mount_release(m);
         return -ZE_INVAL;
     }
-    m->dev = dev;
-    m->part_lba = part_lba;
     m->total_blocks = part_sectors;
     m->vfs.ops = &zrwfs_ops;
     m->vfs.state = m;
@@ -316,8 +348,7 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
     struct vfs_node *base = vfs_ensure_mount_dir(mountpoint, &created);
     if (base == NULL) {
         vfs_rollback_nodes(created);
-        kfree(m->image);
-        kfree(m);
+        mount_release(m);
         return -ZE_INVAL;
     }
     for (uint32_t slot = 0; slot < ZRWFS_ENTRY_COUNT; slot++) {
@@ -328,8 +359,7 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
         }
         if (type != 1) {
             vfs_rollback_nodes(created);
-            kfree(m->image);
-            kfree(m);
+            mount_release(m);
             return -ZE_INVAL;
         }
         const char *name = entry_name(e);
@@ -340,8 +370,7 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
         if (nlen == 0 || nlen >= 32 || name_valid(name) == 0 ||
             entry_size(e) > ZRWFS_FILE_MAX) {
             vfs_rollback_nodes(created);
-            kfree(m->image);
-            kfree(m);
+            mount_release(m);
             return -ZE_INVAL;
         }
         struct vfs_node *node =
@@ -349,8 +378,7 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
                                  entry_size(e), 1, &created);
         if (node == NULL) {
             vfs_rollback_nodes(created);
-            kfree(m->image);
-            kfree(m);
+            mount_release(m);
             return -ZE_INVAL;
         }
         node->mount = &m->vfs;
@@ -358,17 +386,17 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
         node->capacity = ZRWFS_FILE_MAX;
         m->file_count++;
     }
-    vfs_commit_nodes(created);
     base->mount = &m->vfs;
     base->fs_index = 0;
     int reg = vfs_mount_register(mountpoint);
     if (reg != 0) {
         /* The path was checked early; this only triggers on a race. */
         base->mount = NULL;
-        kfree(m->image);
-        kfree(m);
+        vfs_rollback_nodes(created);
+        mount_release(m);
         return reg;
     }
+    vfs_commit_nodes(created);
     kprintf("[vfs] mounted ZRWFS at %s (%u sectors, %u files)\n",
             mountpoint, (uint32_t)part_sectors, (uint32_t)m->file_count);
     return 0;

@@ -178,6 +178,63 @@ int main(int argc, char **argv)
             sleep_ms(1000);
         }
     }
+    if (strcmp(mode, "stat") == 0) {
+        if (arg == 0) {
+            say("stat", "missing path");
+            return 2;
+        }
+        struct zeros_stat st;
+        int rc = stat(arg, &st);
+        if (rc != 0) {
+            puts("systemz-test: stat error ");
+            put_int(rc);
+            putchar('\n');
+            return 1;
+        }
+        puts("systemz-test: stat ");
+        puts(arg);
+        putchar(' ');
+        put_int((long)st.size);
+        putchar('\n');
+        return 0;
+    }
+    if (strcmp(mode, "logstat") == 0) {
+        int fd = open("/var/log/systemz", ZO_RDONLY);
+        if (fd < 0) {
+            say("logstat", "open-failed");
+            return 1;
+        }
+        struct zeros_dirent ents[8];
+        long total = 0;
+        for (;;) {
+            long n = getdents(fd, ents, sizeof(ents));
+            if (n <= 0) {
+                break;
+            }
+            long count = n / (long)sizeof(ents[0]);
+            for (long i = 0; i < count; i++) {
+                char path[128];
+                int pos = 0;
+                append_str(path, &pos, "/var/log/systemz/");
+                append_str(path, &pos, ents[i].name);
+                path[pos] = '\0';
+                struct zeros_stat st;
+                if (stat(path, &st) == 0) {
+                    total += (long)st.size;
+                    puts("systemz-test: logfile ");
+                    puts(ents[i].name);
+                    putchar(' ');
+                    put_int((long)st.size);
+                    putchar('\n');
+                }
+            }
+        }
+        close(fd);
+        puts("systemz-test: logtotal ");
+        put_int(total);
+        putchar('\n');
+        return 0;
+    }
     if (strcmp(mode, "stale-files") == 0) {
         int fd = open("/run/systemz/ipc/stale.res",
                       ZO_CREAT | ZO_WRONLY | ZO_TRUNC);

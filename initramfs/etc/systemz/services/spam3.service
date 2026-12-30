@@ -1,0 +1,8 @@
+[Service]
+Name=Log Quota Test B
+Description=Produces log output to exercise the global log quota
+ExecStart=/bin/systemz-test spam
+Restart=no
+Enabled=false
+StandardOutput=log
+StandardError=log

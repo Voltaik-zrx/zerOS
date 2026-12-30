@@ -29,6 +29,7 @@ run_qemu() {
     sleep 1.0
     printf 'run systemz version\n'; sleep 0.4
     printf 'run systemz --version\n'; sleep 0.4
+    printf 'run systemz journal\n'; sleep 0.5
     printf 'run systemz list\n'; sleep 0.5
     printf 'run systemz status hello\n'; sleep 0.5
     printf 'run cat /var/log/systemz/hello.log\n'; sleep 0.4
@@ -73,6 +74,10 @@ run_qemu() {
     printf 'run systemz start spam\n'; sleep 0.6
     printf 'run systemz status spam\n'; sleep 0.4
     printf 'run ls /var/log/systemz\n'; sleep 0.4
+    printf 'run systemz start spam2\n'; sleep 0.6
+    printf 'run systemz start spam3\n'; sleep 0.8
+    printf 'run systemz-test logstat\n'; sleep 0.5
+    printf 'run systemz-test stat /persist/sz-journal.log\n'; sleep 0.4
     printf 'run systemz start console\n'; sleep 0.5
     printf 'run systemz stop console\n'; sleep 0.3
     printf 'run systemz enable clean\n'; sleep 0.4
@@ -144,8 +149,12 @@ if "SystemZ 1.1" not in v1:
 v2 = block("run systemz --version")
 if "SystemZ 1.1" not in v2:
     raise SystemExit("FAIL: systemz --version did not print SystemZ 1.1")
+jb = block("run systemz journal")
+if "boot 1.1 as pid 1" not in jb:
+    raise SystemExit("FAIL: systemz journal did not contain the boot marker")
 has("systemz-init 1.1 starting as pid 1")
 ok("systemz version and --version report SystemZ 1.1")
+ok("persistent journal records boot marker and is readable via CLI")
 has("systemz-test: demo hello")
 ok("service stdout captured through pipe into /var/log/systemz/hello.log")
 has("boot start dep-a")
@@ -276,6 +285,29 @@ for name in ("spam.log", "spam.log.old"):
         raise SystemExit(f"FAIL: missing rotated log {name}")
 ok("log capture and size-based rotation produce .log and .log.old")
 
+logstat = block("run systemz-test logstat")
+m = re.search(r"systemz-test: logtotal (\d+)", logstat)
+if not m:
+    raise SystemExit("FAIL: logstat did not report a total")
+logtotal = int(m.group(1))
+if logtotal <= 0 or logtotal > 65536:
+    raise SystemExit(f"FAIL: global log total {logtotal} outside 1..65536")
+for name in ("spam.log", "spam2.log", "spam3.log"):
+    if name not in logstat:
+        raise SystemExit(f"FAIL: missing log file {name} under quota test")
+if "spam2.log.old" not in logstat and "spam3.log.old" not in logstat:
+    if "spam.log.old" not in logstat:
+        raise SystemExit("FAIL: rotation files disappeared entirely under quota")
+ok("global log quota bounds /var/log/systemz total size")
+jstat = block("run systemz-test stat /persist/sz-journal.log")
+m = re.search(r"systemz-test: stat /persist/sz-journal\.log (\d+)", jstat)
+if not m:
+    raise SystemExit("FAIL: could not stat persistent journal")
+jsize = int(m.group(1))
+if jsize <= 0 or jsize > 1400:
+    raise SystemExit(f"FAIL: journal size {jsize} outside 1..1400")
+ok("persistent journal stays within its bounded size")
+
 has("started console")
 has("systemz-test: demo consconsole")
 ok("StandardOutput=console writes to the serial console")
@@ -353,12 +385,14 @@ OUT2="build/test-systemz-persist2.log"
     sleep 1.0
     printf 'run systemz disable hello\n'; sleep 0.5
     printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemz journal\n'; sleep 0.5
     printf 'run systemz reboot\n'; sleep 0.7
 ) | run_qemu "$OUT1" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
     -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
 (
     sleep 1.0
     printf 'run systemz status hello\n'; sleep 0.5
+    printf 'run systemz journal\n'; sleep 0.5
     printf 'run systemz poweroff\n'; sleep 0.8
 ) | run_qemu "$OUT2" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
     -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
@@ -380,7 +414,17 @@ if "boot start hello" in o2:
     raise SystemExit("FAIL: disabled hello was auto-started on second boot")
 if "[systemz] poweroff" not in o2:
     raise SystemExit("FAIL: systemz poweroff did not reach kernel poweroff path")
+jidx = o2.find("run systemz journal")
+if jidx < 0:
+    raise SystemExit("FAIL: second boot has no journal command")
+jend = o2.find("\nzerox> ", jidx)
+journal2 = o2[jidx:jend if jend >= 0 else len(o2)]
+if journal2.count("boot 1.1 as pid 1") < 2:
+    raise SystemExit("FAIL: persistent journal did not keep both boot markers")
+if "disabled hello" not in journal2:
+    raise SystemExit("FAIL: persistent journal lost first-boot disable event")
 print("ok   : enable/disable persists across reboot via ZRWFS")
+print("ok   : persistent journal survives reboot and records both boots")
 print("ok   : systemz poweroff reaches the kernel poweroff path")
 print("SYSTEMZ PERSISTENCE CHECKS PASSED")
 PY

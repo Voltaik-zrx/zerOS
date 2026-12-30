@@ -2,6 +2,11 @@
 
 #define SZ_INVALID_SLOT -1
 #define SZ_LOG_LIMIT 16384UL
+#define SZ_LOG_TOTAL_LIMIT 65536UL
+#define SZ_JOURNAL_PATH SZ_PERSIST_DIR "/sz-journal.log"
+#define SZ_JOURNAL_LIMIT 1400UL
+#define SZ_JOURNAL_FILE_MAX 3584UL
+#define SZ_JOURNAL_BUF (SZ_JOURNAL_LIMIT + 256UL)
 #define SZ_START_TIMEOUT_MS 1000UL
 #define SZ_STOP_TIMEOUT_MS 1000UL
 #define SZ_START_GRACE_MS 20UL
@@ -91,6 +96,10 @@ static int recovery_pending;
 static unsigned long recovery_at;
 static int persist_available;
 static int log_write_errors;
+static unsigned long log_total_bytes;
+static char journal_buf[SZ_JOURNAL_BUF];
+static unsigned long journal_len;
+static int journal_loaded;
 static int orphan_reaped;
 static char op_error[128];
 
@@ -203,6 +212,11 @@ static void maybe_rotate_log(const char *path)
         return;
     }
     sz_strcpy(oldpath + len, ".old", sizeof(oldpath) - len);
+    struct zeros_stat oldst;
+    unsigned long old_size = 0;
+    if (stat(oldpath, &oldst) == 0 && oldst.type == ZDT_FILE) {
+        old_size = oldst.size;
+    }
     int in = open(path, ZO_RDONLY);
     int out = open(oldpath, ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
     if (in >= 0 && out >= 0) {
@@ -223,6 +237,129 @@ static void maybe_rotate_log(const char *path)
     if (out >= 0) close(out);
     int tr = open(path, ZO_WRONLY | ZO_TRUNC);
     if (tr >= 0) close(tr);
+    /* The rotated copy replaces the old copy while the source is
+     * truncated: net change in the directory total is -old_size. */
+    if (old_size <= log_total_bytes) {
+        log_total_bytes -= old_size;
+    } else {
+        log_total_bytes = 0;
+    }
+}
+
+struct log_victim {
+    char path[ZEROS_PATH_MAX];
+    unsigned long size;
+};
+
+static void consider_log_victim(struct log_victim *v, const char *path,
+                                unsigned long size)
+{
+    if (size == 0) {
+        return;
+    }
+    if (size > v->size ||
+        (size == v->size && (v->path[0] == '\0' ||
+                             sz_strcmp(path, v->path) < 0))) {
+        sz_strcpy(v->path, path, sizeof(v->path));
+        v->size = size;
+    }
+}
+
+static unsigned long scan_log_dir(const char *current_path,
+                                  struct log_victim *old_other,
+                                  struct log_victim *old_any,
+                                  struct log_victim *log_other,
+                                  struct log_victim *log_any)
+{
+    old_other->path[0] = '\0'; old_other->size = 0;
+    old_any->path[0] = '\0'; old_any->size = 0;
+    log_other->path[0] = '\0'; log_other->size = 0;
+    log_any->path[0] = '\0'; log_any->size = 0;
+    char current_old[ZEROS_PATH_MAX];
+    sz_strcpy(current_old, current_path, sizeof(current_old));
+    unsigned long clen = sz_strlen(current_old);
+    if (clen + 5 < sizeof(current_old)) {
+        sz_strcpy(current_old + clen, ".old", sizeof(current_old) - clen);
+    } else {
+        current_old[0] = '\0';
+    }
+    unsigned long total = 0;
+    int fd = open(SZ_LOG_DIR, ZO_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    struct zeros_dirent entries[8];
+    for (;;) {
+        long n = getdents(fd, entries, sizeof(entries));
+        if (n <= 0) {
+            break;
+        }
+        unsigned long got = (unsigned long)n / sizeof(entries[0]);
+        for (unsigned long i = 0; i < got; i++) {
+            const char *name = entries[i].name;
+            int is_old = sz_ends_with(name, ".log.old");
+            int is_log = !is_old && sz_ends_with(name, ".log");
+            if (!is_old && !is_log) {
+                continue;
+            }
+            char path[ZEROS_PATH_MAX];
+            struct sz_buf pb;
+            sz_buf_init(&pb, path, sizeof(path));
+            sz_buf_puts(&pb, SZ_LOG_DIR "/");
+            sz_buf_puts(&pb, name);
+            struct zeros_stat st;
+            if (stat(path, &st) != 0 || st.type != ZDT_FILE) {
+                continue;
+            }
+            total += st.size;
+            if (is_old) {
+                consider_log_victim(old_any, path, st.size);
+                if (sz_strcmp(path, current_old) != 0) {
+                    consider_log_victim(old_other, path, st.size);
+                }
+            } else {
+                consider_log_victim(log_any, path, st.size);
+                if (sz_strcmp(path, current_path) != 0) {
+                    consider_log_victim(log_other, path, st.size);
+                }
+            }
+        }
+    }
+    close(fd);
+    return total;
+}
+
+static void enforce_log_quota(const char *current_path,
+                              unsigned long incoming)
+{
+    for (int attempt = 0; attempt < 128; attempt++) {
+        struct log_victim old_other, old_any, log_other, log_any;
+        unsigned long total = scan_log_dir(current_path, &old_other, &old_any,
+                                           &log_other, &log_any);
+        log_total_bytes = total;
+        if (total + incoming <= SZ_LOG_TOTAL_LIMIT) {
+            return;
+        }
+        const char *victim = 0;
+        if (old_other.size > 0) {
+            victim = old_other.path;
+        } else if (log_other.size > 0) {
+            victim = log_other.path;
+        } else if (old_any.size > 0) {
+            victim = old_any.path;
+        } else if (log_any.size > 0) {
+            victim = log_any.path;
+        } else {
+            return;
+        }
+        int tfd = open(victim, ZO_WRONLY | ZO_TRUNC);
+        if (tfd < 0) {
+            log_write_errors++;
+            return;
+        }
+        close(tfd);
+    }
+    log_total_bytes = 0;
 }
 
 static int append_file(const char *path, const char *data, unsigned long len)
@@ -231,6 +368,9 @@ static int append_file(const char *path, const char *data, unsigned long len)
         return 0;
     }
     maybe_rotate_log(path);
+    if (log_total_bytes + len > SZ_LOG_TOTAL_LIMIT) {
+        enforce_log_quota(path, len);
+    }
     int fd = open(path, ZO_CREAT | ZO_WRONLY | ZO_APPEND);
     if (fd < 0) {
         log_write_errors++;
@@ -246,9 +386,118 @@ static int append_file(const char *path, const char *data, unsigned long len)
             break;
         }
         off += (unsigned long)w;
+        log_total_bytes += (unsigned long)w;
     }
     close(fd);
     return rc;
+}
+
+static void journal_rewrite(void)
+{
+    int fd = open(SZ_JOURNAL_PATH, ZO_CREAT | ZO_WRONLY | ZO_TRUNC);
+    if (fd < 0) {
+        log_write_errors++;
+        return;
+    }
+    unsigned long off = 0;
+    while (off < journal_len) {
+        long w = write(fd, journal_buf + off, journal_len - off);
+        if (w <= 0) {
+            log_write_errors++;
+            break;
+        }
+        off += (unsigned long)w;
+    }
+    close(fd);
+}
+
+static void journal_append_msg(const char *msg)
+{
+    if (!persist_available || !journal_loaded) {
+        return;
+    }
+    char entry[256];
+    struct sz_buf eb;
+    sz_buf_init(&eb, entry, sizeof(entry));
+    sz_buf_put_ulong(&eb, now_ms());
+    sz_buf_puts(&eb, " ");
+    sz_buf_puts(&eb, msg);
+    sz_buf_putc(&eb, '\n');
+    unsigned long elen = eb.len;
+    if (elen > SZ_JOURNAL_LIMIT) {
+        elen = SZ_JOURNAL_LIMIT;
+    }
+    if (journal_len + elen > SZ_JOURNAL_LIMIT) {
+        unsigned long excess = journal_len + elen - SZ_JOURNAL_LIMIT;
+        unsigned long cut = excess;
+        while (cut < journal_len && journal_buf[cut] != '\n') {
+            cut++;
+        }
+        if (cut < journal_len) {
+            cut++;
+        }
+        if (cut > journal_len) {
+            cut = journal_len;
+        }
+        unsigned long rem = journal_len - cut;
+        for (unsigned long i = 0; i < rem; i++) {
+            journal_buf[i] = journal_buf[cut + i];
+        }
+        journal_len = rem;
+    }
+    if (journal_len + elen > SZ_JOURNAL_LIMIT) {
+        unsigned long drop = journal_len + elen - SZ_JOURNAL_LIMIT;
+        if (drop > journal_len) {
+            drop = journal_len;
+        }
+        for (unsigned long i = 0; i + drop < journal_len; i++) {
+            journal_buf[i] = journal_buf[i + drop];
+        }
+        journal_len -= drop;
+    }
+    for (unsigned long i = 0; i < elen; i++) {
+        journal_buf[journal_len++] = entry[i];
+    }
+    journal_buf[journal_len] = '\0';
+    journal_rewrite();
+}
+
+static void journal_load(void)
+{
+    journal_loaded = 1;
+    journal_len = 0;
+    journal_buf[0] = '\0';
+    if (!persist_available) {
+        return;
+    }
+    int fd = open(SZ_JOURNAL_PATH, ZO_RDONLY);
+    if (fd < 0) {
+        return;
+    }
+    char raw[SZ_JOURNAL_FILE_MAX + 16];
+    long n = read(fd, raw, SZ_JOURNAL_FILE_MAX);
+    close(fd);
+    if (n <= 0) {
+        return;
+    }
+    unsigned long len = (unsigned long)n;
+    if (len > SZ_JOURNAL_FILE_MAX) {
+        len = SZ_JOURNAL_FILE_MAX;
+    }
+    unsigned long start = 0;
+    if (len > SZ_JOURNAL_LIMIT) {
+        start = len - SZ_JOURNAL_LIMIT;
+        while (start < len && raw[start] != '\n') {
+            start++;
+        }
+        if (start < len) {
+            start++;
+        }
+    }
+    for (unsigned long i = start; i < len && journal_len < SZ_JOURNAL_LIMIT; i++) {
+        journal_buf[journal_len++] = raw[i];
+    }
+    journal_buf[journal_len] = '\0';
 }
 
 static void service_log_append(const struct sz_service *s, const char *data,
@@ -269,6 +518,7 @@ static void syslog_line(const char *msg)
     sz_buf_puts(&b, msg);
     sz_buf_putc(&b, '\n');
     (void)append_file(SZ_LOG_DIR "/systemz.log", b.data, b.len);
+    journal_append_msg(msg);
 }
 
 static void syslog_service_event(const struct sz_service *s, const char *what)
@@ -1557,6 +1807,18 @@ static int handle_request(const struct sz_request *req, struct sz_buf *body)
         list_body(body);
         return 0;
     }
+    if (sz_strcmp(cmd, "journal") == 0) {
+        if (!persist_available) {
+            sz_buf_puts(body, "journal unavailable\n");
+            return 1;
+        }
+        if (journal_len == 0) {
+            sz_buf_puts(body, "journal empty\n");
+        } else {
+            sz_buf_puts(body, journal_buf);
+        }
+        return 0;
+    }
     if (sz_strcmp(cmd, "status") == 0) {
         struct sz_service *s = find_service(req->arg);
         if (s == 0) {
@@ -2073,6 +2335,8 @@ int main(void)
     int mrc = mount(0, 3, SZ_PERSIST_DIR);
     if (mrc == 0) {
         persist_available = 1;
+        journal_load();
+        journal_append_msg("boot " SZ_VERSION " as pid 1");
         syslog_line("persistent storage mounted at " SZ_PERSIST_DIR);
         console_line("[systemz] persistent storage ready", 0, 0);
     } else {

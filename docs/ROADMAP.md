@@ -80,7 +80,9 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `systemz-recovery` root kurtarma kabuğu, `systemz recover` IPC komutu, kurtarma modunda otomatik başlatma ve konsol sahiplenme/devri
 - [x] Genişletilmiş `scripts/test-systemz.sh` QEMU testleri: sürüm, notify/oneshot, UID yetkileri, IPC temizliği, kurtarma kabuğu ve konsol dönüşü
 - [x] `RestartDelay` exponential backoff ve `RestartDelayMax` üst sınırı (varsayılan 60000 ms, 0..600000 aralığı, `RestartDelay=0` sabit sıfır, pencere/elle başlatmada sıfırlama, `restart scheduled delay=<ms>` logu) ve QEMU backoff testi
-- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), kalıcı disk logları ve log boyut kotası, boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri
+- [x] `/persist/sz-journal.log` sınırlı (1400 bayt, en yeni tam satırlar) kalıcı SystemZ olay günlüğü, `systemz journal` CLI komutu, boot işaretçisi ve reboot sonrası kalıcılık QEMU testi
+- [x] `/var/log/systemz` için 64 KiB genel log kotası (öncelikle diğer servislerin en büyük `.log.old`/`.log` dosyaları sıfırlanır), üç spam servisiyle QEMU kota testi
+- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri (`/proc/cmdline` ile `systemz.recovery=1`), kalıcı journal için kota/rotasyon ve `systemz journal` sayfalama
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

@@ -386,6 +386,102 @@ static int64_t sys_unlink_path(const char *path)
     return 0;
 }
 
+/* Resolve a simple final component and its parent, rejecting traversal. */
+static int rename_parent(const char *path, struct vfs_node **parent_out,
+                         char name[ZEROS_NAME_MAX])
+{
+    size_t len = strlen(path);
+    if (len == 0 || len >= ZEROS_PATH_MAX || path[len - 1] == '/') {
+        return -ZE_INVAL;
+    }
+    size_t start = 0;
+    for (size_t i = 0; i <= len; i++) {
+        if (path[i] == '/' || path[i] == '\0') {
+            size_t part_len = i - start;
+            if ((part_len == 1 && path[start] == '.') ||
+                (part_len == 2 && path[start] == '.' && path[start + 1] == '.')) {
+                return -ZE_INVAL;
+            }
+            start = i + 1;
+        }
+    }
+    size_t slash = len;
+    while (slash > 0 && path[slash - 1] != '/') slash--;
+    size_t name_len = len - slash;
+    if (name_len == 0) return -ZE_INVAL;
+    if (name_len >= ZEROS_NAME_MAX) return -ZE_NAMETOOLONG;
+    memcpy(name, path + slash, name_len);
+    name[name_len] = '\0';
+    char parent_path[ZEROS_PATH_MAX];
+    if (slash == 0) {
+        parent_path[0] = '.';
+        parent_path[1] = '\0';
+    } else if (slash == 1) {
+        parent_path[0] = '/';
+        parent_path[1] = '\0';
+    } else {
+        memcpy(parent_path, path, slash - 1);
+        parent_path[slash - 1] = '\0';
+    }
+    int rc = vfs_lookup(proc_cwd_node(), parent_path, parent_out);
+    if (rc != 0) return rc;
+    if (*parent_out == NULL || (*parent_out)->type != ZDT_DIR) return -ZE_NOTDIR;
+    return 0;
+}
+
+static int node_owner_permitted(const struct vfs_node *node)
+{
+    return proc_getuid() == 0 || (unsigned int)proc_getuid() == node->owner_uid;
+}
+
+static void detach_ramfs_file(struct vfs_node *node)
+{
+    struct vfs_node *parent = node->parent;
+    struct vfs_node **link = &parent->children;
+    while (*link != NULL && *link != node) link = &(*link)->next;
+    if (*link != node) return;
+    *link = node->next;
+    node->next = NULL;
+    node->parent = NULL;
+    node->unlinked = 1;
+    if (!proc_node_referenced(node)) vfs_settle_unlinked_node(node);
+}
+
+static int64_t sys_rename_paths(const char *oldpath, const char *newpath)
+{
+    struct vfs_node *old_parent = NULL, *new_parent = NULL;
+    char old_name[ZEROS_NAME_MAX], new_name[ZEROS_NAME_MAX];
+    int rc = rename_parent(oldpath, &old_parent, old_name);
+    if (rc != 0) return rc;
+    rc = rename_parent(newpath, &new_parent, new_name);
+    if (rc != 0) return rc;
+    struct vfs_node *source = NULL;
+    rc = vfs_lookup(proc_cwd_node(), oldpath, &source);
+    if (rc != 0) return rc;
+    if (source == NULL) return -ZE_NOENT;
+    if (source->type == ZDT_DIR) return -ZE_ISDIR;
+    if (source->type != ZDT_FILE) return -ZE_INVAL;
+    if (old_parent != new_parent) return -ZE_INVAL;
+    if (old_parent->mount != NULL || !old_parent->writable) return -ZE_ROFS;
+    if (source->device != VFS_DEVICE_NONE || source->mount != NULL ||
+        !source->writable) return -ZE_ROFS;
+    if (!node_owner_permitted(source)) return -ZE_PERM;
+    struct vfs_node *target = NULL;
+    rc = vfs_lookup(proc_cwd_node(), newpath, &target);
+    if (rc != 0 && rc != -ZE_NOENT) return rc;
+    if (target != NULL) {
+        if (target->type == ZDT_DIR) return -ZE_ISDIR;
+        if (target->type != ZDT_FILE) return -ZE_INVAL;
+        if (target->device != VFS_DEVICE_NONE || target->mount != NULL ||
+            !target->writable) return -ZE_ROFS;
+        if (!node_owner_permitted(target)) return -ZE_PERM;
+        if (target == source) return 0;
+    }
+    if (target != NULL) detach_ramfs_file(target);
+    memcpy(source->name, new_name, strlen(new_name) + 1);
+    return 0;
+}
+
 static int64_t sys_open(const char *path, int flags)
 {
     int acc = flags & ZO_ACCMODE;
@@ -879,6 +975,17 @@ void syscall_dispatch(struct regs *r)
             ret = -ZE_FAULT;
         } else {
             ret = sys_unlink_path(path);
+        }
+        break;
+    }
+    case SYS_RENAME: {
+        char oldpath[ZEROS_PATH_MAX];
+        char newpath[ZEROS_PATH_MAX];
+        if (copy_user_string(oldpath, a1, sizeof(oldpath)) != 0 ||
+            copy_user_string(newpath, a2, sizeof(newpath)) != 0) {
+            ret = -ZE_FAULT;
+        } else {
+            ret = sys_rename_paths(oldpath, newpath);
         }
         break;
     }

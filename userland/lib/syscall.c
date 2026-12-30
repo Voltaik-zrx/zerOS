@@ -32,6 +32,11 @@ int unlink(const char *path)
     return (int)syscall6(SYS_UNLINK, (long)path, 0, 0, 0, 0, 0);
 }
 
+int rename(const char *oldpath, const char *newpath)
+{
+    return (int)syscall6(SYS_RENAME, (long)oldpath, (long)newpath, 0, 0, 0, 0);
+}
+
 int close(int fd)
 {
     return (int)syscall6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);

@@ -42,6 +42,7 @@
 #define SYS_UNLINK    38
 #define SYS_GETUID    39
 #define SYS_SETUID    40
+#define SYS_RENAME    41
 
 /* errno values (returned negated in rax). */
 #define ZE_OK       0

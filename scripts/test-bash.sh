@@ -50,6 +50,70 @@ fi
     sleep 0.20
     printf '%s\n' 'set -o pipefail; false | true; echo pipefail-status=$?; set +o pipefail; false | true; echo default-pipe-status=$?'
     sleep 0.20
+    # Shell options: set -o listing, errexit, nounset and set -eu / set +eu.
+    printf '%s\n' 'set -o'
+    sleep 0.15
+    printf '%s\n' 'set -eu; set -o; set +eu; set -o'
+    sleep 0.20
+    printf '%s\n' 'set -e; false; echo errexit-bad'
+    sleep 0.18
+    printf '%s\n' 'echo errexit-rc=$?; set +e'
+    sleep 0.15
+    printf '%s\n' 'set -e; true && false; echo and-bad'
+    sleep 0.18
+    printf '%s\n' 'set +e; echo and-reset'
+    sleep 0.15
+    printf '%s\n' 'set -e; if false; then echo if-bad; fi; false || echo or-ok; ! true; echo errexit-suppressed-ok; set +e'
+    sleep 0.20
+    printf '%s\n' 'set -e; f(){ false; echo f-in-if; }; if f; then echo if-yes; fi; set +e'
+    sleep 0.20
+    printf '%s\n' 'set -e; g(){ false; echo func-bad; }; g; echo func-bad2'
+    sleep 0.18
+    printf '%s\n' 'set +e; echo func-reset'
+    sleep 0.15
+    printf '%s\n' 'set -e; (false); echo sub-bad'
+    sleep 0.18
+    printf '%s\n' 'set +e; echo sub-reset'
+    sleep 0.15
+    printf '%s\n' 'set -e; { false && true; }; echo group-ok; set +e'
+    sleep 0.18
+    printf '%s\n' 'set -e; echo "cmdsub=$(false; echo cmdsub-ok)"; x=$(false); echo cmdsub-bad'
+    sleep 0.22
+    printf '%s\n' 'set +e; echo cmdsub-reset'
+    sleep 0.15
+    printf '%s\n' 'set -e; (( 0 )); echo arith-bad'
+    sleep 0.18
+    printf '%s\n' 'set +e; echo arith-reset'
+    sleep 0.15
+    printf '%s\n' 'set -u; echo "safe=${nounset_undef:-fallback-ok}"; echo "alt=[${nounset_undef+set}]"; e=""; echo "empty=[$e]"; set +u'
+    sleep 0.20
+    printf '%s\n' 'set -u; echo $nounset_missing; echo unbound-bad'
+    sleep 0.18
+    printf '%s\n' 'echo nounset-rc=$?; set +u'
+    sleep 0.15
+    printf '%s\n' 'set -u; echo $1; echo pos-bad'
+    sleep 0.18
+    printf '%s\n' 'set +u; echo pos-reset'
+    sleep 0.15
+    printf '%s\n' 'set -u; echo $((nounset_num+1)); echo num-bad'
+    sleep 0.18
+    printf '%s\n' 'set +u; echo num-reset'
+    sleep 0.15
+    printf '%s\n' 'set -u; echo "at=[$@]"; set +u; echo at-ok'
+    sleep 0.15
+    # IFS word splitting: custom delimiters, whitespace rules, empty fields and quoting.
+    printf '%s\n' 'IFS=:; x="a:b:c"; printf "<%s>" $x; echo; echo "quoted=[$x]"; for f in $x; do echo "if=$f"; done; unset IFS'
+    sleep 0.20
+    printf '%s\n' 'IFS=:; e=":a::b:"; printf "<%s>" $e; echo; p=":a:"; printf "<%s>" pre$p; echo; unset IFS'
+    sleep 0.20
+    printf '%s\n' 'IFS=": "; m=" a : b "; printf "<%s>" $m; echo; n="a: :b"; printf "<%s>" $n; echo; unset IFS'
+    sleep 0.20
+    printf '%s\n' 'unset IFS; d="a   b"; printf "<%s>" $d; echo; q="a  b"; printf "<%s>" "$q"; echo'
+    sleep 0.20
+    printf '%s\n' 'IFS=; z="a b"; printf "E<%s>" $z; echo; IFS=:; w="a b"; printf "N<%s>" $w; echo; unset IFS'
+    sleep 0.20
+    printf '%s\n' 'IFS=: read ra rb <<< "x:y:z"; echo "readifs=$ra,$rb"; IFS=: read ra rb rc <<< "x:y:z"; echo "read3=$ra,$rb,$rc"; IFS= read ra rb <<< "x y"; echo "readempty=[$ra][$rb]"; unset IFS'
+    sleep 0.20
     printf '%s\n' 'seq 2 2 6 | tail -n 1; basename /tmp/example.txt; dirname /tmp/example.txt; printf abcdef | head -c 3'
     sleep 0.20
     printf '%s\n' "printf 'one\\ntwo\\n' | cat -n"
@@ -321,6 +385,56 @@ check_line "zbash: unknown-test-command: command not found"
 check_line "vfs-shared=shared-vfs"
 check_line "pipefail-status=1"
 check_line "default-pipe-status=0"
+check_line "errexit off"
+check_line "nounset off"
+check_line "pipefail off"
+check_line "errexit on"
+check_line "nounset on"
+check_line "errexit-rc=1"
+check_line "and-reset"
+check_line "or-ok"
+check_line "errexit-suppressed-ok"
+check_line "f-in-if"
+check_line "if-yes"
+check_line "func-reset"
+check_line "sub-reset"
+check_line "group-ok"
+check_line "cmdsub=cmdsub-ok"
+check_line "cmdsub-reset"
+check_line "arith-reset"
+check_line "safe=fallback-ok"
+check_line "alt=[]"
+check_line "empty=[]"
+check_line "zbash: nounset_missing: unbound variable"
+check_line "nounset-rc=1"
+check_line "zbash: \$1: unbound variable"
+check_line "pos-reset"
+check_line "zbash: nounset_num: unbound variable"
+check_line "num-reset"
+check_line "at-ok"
+check_line "<a><b><c>"
+check_line "quoted=[a:b:c]"
+check_line "if=a"
+check_line "if=b"
+check_line "if=c"
+check_line "<><a><><b>"
+check_line "<pre><a>"
+check_line "<a><b>"
+check_line "<a><><b>"
+check_line "<a  b>"
+check_line "E<a b>"
+check_line "N<a b>"
+check_line "readifs=x,y:z"
+check_line "read3=x,y,z"
+check_line "readempty=[x y][]"
+for bad in errexit-bad and-bad if-bad func-bad func-bad2 sub-bad cmdsub-bad arith-bad unbound-bad pos-bad num-bad; do
+    if grep -qxF "$bad" "$NORM"; then
+        echo "FAIL : unexpected $bad after errexit/nounset error"
+        exit 1
+    fi
+done
+echo "ok   : errexit and nounset terminate the current input at the right point"
+echo "ok   : IFS word splitting handles custom delimiters, empty fields and quoting"
 check_line "6"
 check_line "example.txt"
 check_line "/tmp"

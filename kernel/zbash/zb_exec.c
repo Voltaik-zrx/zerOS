@@ -182,6 +182,33 @@ static int node_status(struct zbash *sh, int status)
     return sh->last_status;
 }
 
+static void suppress_errexit(struct zbash *sh)
+{
+    sh->errexit_suppress++;
+}
+
+static void unsuppress_errexit(struct zbash *sh)
+{
+    if (sh->errexit_suppress > 0) {
+        sh->errexit_suppress--;
+    }
+}
+
+static void maybe_errexit(struct zbash *sh, int status)
+{
+    if (!sh->errexit || sh->errexit_suppress > 0 || sh->flow != ZB_FLOW_NONE) {
+        return;
+    }
+    int st = status & 0xff;
+    if (st == 0) {
+        return;
+    }
+    sh->flow = ZB_FLOW_EXIT;
+    sh->flow_level = 1;
+    sh->flow_status = st;
+    sh->last_status = st;
+}
+
 static int parse_assignment(const char *raw, char *name, size_t namesz,
                             const char **rhs)
 {
@@ -238,6 +265,9 @@ struct zb_subshell {
     int flow_status;
     int last_status;
     int pipefail;
+    int errexit;
+    int nounset;
+    int errexit_suppress;
     int last_subst_status;
 };
 
@@ -264,6 +294,9 @@ static int subshell_begin(struct zbash *sh, struct zb_subshell *sv)
     sv->flow_status = sh->flow_status;
     sv->last_status = sh->last_status;
     sv->pipefail = sh->pipefail;
+    sv->errexit = sh->errexit;
+    sv->nounset = sh->nounset;
+    sv->errexit_suppress = sh->errexit_suppress;
     sv->last_subst_status = sh->last_subst_status;
 
     sh->vars = cv;
@@ -308,6 +341,9 @@ static int subshell_end(struct zbash *sh, struct zb_subshell *sv)
     sh->last_status = sv->last_status;
     sh->last_subst_status = sv->last_subst_status;
     sh->pipefail = sv->pipefail;
+    sh->errexit = sv->errexit;
+    sh->nounset = sv->nounset;
+    sh->errexit_suppress = sv->errexit_suppress;
     return st & 0xff;
 }
 
@@ -625,6 +661,7 @@ cleanup:
     free_temps(temps, ntemp);
     zb_fields_free(&args);
     sh->last_status = status & 0xff;
+    maybe_errexit(sh, status);
     return sh->last_status;
 }
 
@@ -671,9 +708,15 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
     }
 
     if (ncmds == 1) {
-        int st = exec_node(sh, ctx, cmds[0]);
+        int st;
         if (negate) {
+            suppress_errexit(sh);
+            st = exec_node(sh, ctx, cmds[0]);
+            unsuppress_errexit(sh);
             st = (st == 0) ? 1 : 0;
+        } else {
+            st = exec_node(sh, ctx, cmds[0]);
+            maybe_errexit(sh, st);
         }
         return node_status(sh, st);
     }
@@ -682,6 +725,9 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
     size_t prev_len = 0;
     int last_status = 0;
     int pipe_status = 0;
+    if (negate) {
+        suppress_errexit(sh);
+    }
 
     for (int i = 0; i < ncmds; i++) {
         struct zb_ctx stage = *ctx;
@@ -693,6 +739,9 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
 
         struct zb_subshell sv;
         if (subshell_begin(sh, &sv) != 0) {
+            if (negate) {
+                unsuppress_errexit(sh);
+            }
             if (prev != NULL) {
                 kfree(prev);
             }
@@ -710,6 +759,9 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
             last_status = subshell_end(sh, &sv);
             if (command_status != 0) pipe_status = command_status;
             if (oom || out == NULL) {
+                if (negate) {
+                    unsuppress_errexit(sh);
+                }
                 cmd_error(NULL, "out of memory");
                 if (out != NULL) {
                     kfree(out);
@@ -738,9 +790,14 @@ static int exec_pipeline(struct zbash *sh, struct zb_ctx *ctx,
     if (prev != NULL) {
         kfree(prev);
     }
+    if (negate) {
+        unsuppress_errexit(sh);
+    }
     if (sh->pipefail && pipe_status != 0) last_status = pipe_status;
     if (negate) {
         last_status = (last_status == 0) ? 1 : 0;
+    } else {
+        maybe_errexit(sh, last_status);
     }
     return node_status(sh, last_status);
 }
@@ -749,7 +806,9 @@ static int exec_while(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
 {
     int status = 0;
     for (;;) {
+        suppress_errexit(sh);
         int cs = exec_node(sh, ctx, n->a);
+        unsuppress_errexit(sh);
         if (sh->flow != ZB_FLOW_NONE) {
             return node_status(sh, sh->last_status);
         }
@@ -858,9 +917,14 @@ static int exec_arith(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
     (void)ctx;
     int64_t v = 0;
     if (arith_eval_raw(sh, n->word, &v) != 0) {
-        return node_status(sh, 1);
+        node_status(sh, 1);
+        maybe_errexit(sh, 1);
+        return sh->last_status;
     }
-    return node_status(sh, v == 0 ? 1 : 0);
+    int st = (v == 0) ? 1 : 0;
+    node_status(sh, st);
+    maybe_errexit(sh, st);
+    return sh->last_status;
 }
 
 static int exec_for_arith(struct zbash *sh, struct zb_ctx *ctx,
@@ -964,7 +1028,9 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
         return node_status(sh, st);
     }
     case ZB_N_AND: {
+        suppress_errexit(sh);
         int st = exec_node(sh, ctx, n->a);
+        unsuppress_errexit(sh);
         if (sh->flow != ZB_FLOW_NONE) {
             return node_status(sh, st);
         }
@@ -974,7 +1040,9 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
         return node_status(sh, st);
     }
     case ZB_N_OR: {
+        suppress_errexit(sh);
         int st = exec_node(sh, ctx, n->a);
+        unsuppress_errexit(sh);
         if (sh->flow != ZB_FLOW_NONE) {
             return node_status(sh, st);
         }
@@ -986,7 +1054,9 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
     case ZB_N_PIPE:
         return exec_pipeline(sh, ctx, n);
     case ZB_N_IF: {
+        suppress_errexit(sh);
         int cs = exec_node(sh, ctx, n->a);
+        unsuppress_errexit(sh);
         if (sh->flow != ZB_FLOW_NONE) {
             return node_status(sh, cs);
         }
@@ -1025,6 +1095,7 @@ static int exec_node(struct zbash *sh, struct zb_ctx *ctx, struct zb_node *n)
         }
         (void)exec_node(sh, ctx, n->a);
         int st = subshell_end(sh, &sv);
+        maybe_errexit(sh, st);
         return node_status(sh, st);
     }
     default:
@@ -1149,6 +1220,10 @@ char *zb_capture_source(struct zbash *sh, const char *src, size_t *len,
         return zb_strndup("", 0);
     }
 
+    /* Command substitution runs with errexit disabled, like a fresh
+     * shell; the caller still sees the substitution status through
+     * last_subst_status. */
+    sh->errexit = 0;
     struct zb_capture cap;
     zb_capture_begin(&cap);
     struct zb_ctx inner_ctx;

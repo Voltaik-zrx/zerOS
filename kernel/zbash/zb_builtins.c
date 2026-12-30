@@ -474,6 +474,37 @@ static int b_test(struct zbash *sh, int argc, char **argv, int bracket)
 /* variables / environment                                            */
 /* ------------------------------------------------------------------ */
 
+static int b_set_print_options(struct zbash *sh)
+{
+    console_puts("errexit ");
+    console_puts(sh->errexit ? "on\n" : "off\n");
+    console_puts("nounset ");
+    console_puts(sh->nounset ? "on\n" : "off\n");
+    console_puts("pipefail ");
+    console_puts(sh->pipefail ? "on\n" : "off\n");
+    return 0;
+}
+
+static int b_set_option(struct zbash *sh, const char *name, int on)
+{
+    if (strcmp(name, "pipefail") == 0) {
+        sh->pipefail = on;
+        return 0;
+    }
+    if (strcmp(name, "errexit") == 0) {
+        sh->errexit = on;
+        return 0;
+    }
+    if (strcmp(name, "nounset") == 0) {
+        sh->nounset = on;
+        return 0;
+    }
+    console_puterrs("bash: set: unsupported option: ");
+    console_puterrs(name);
+    console_puterrs("\n");
+    return 2;
+}
+
 static int b_set(struct zbash *sh, int argc, char **argv)
 {
     if (argc == 1) {
@@ -485,28 +516,69 @@ static int b_set(struct zbash *sh, int argc, char **argv)
         }
         return 0;
     }
-    if (strcmp(argv[1], "--") == 0) {
-        if (zb_pos_set(sh, argc - 2, &argv[2]) != 0) {
+    int i = 1;
+    int saw_dashdash = 0;
+    while (i < argc) {
+        const char *arg = argv[i];
+        if (arg[0] != '-' && arg[0] != '+') {
+            break;
+        }
+        if (arg[1] == '\0') {
+            break;
+        }
+        if (strcmp(arg, "--") == 0) {
+            i++;
+            saw_dashdash = 1;
+            break;
+        }
+        int on = arg[0] == '-';
+        if (strcmp(arg, "-o") == 0 || strcmp(arg, "+o") == 0) {
+            if (i + 1 >= argc) {
+                return b_set_print_options(sh);
+            }
+            i++;
+            int rc = b_set_option(sh, argv[i], on);
+            if (rc != 0) {
+                return rc;
+            }
+            i++;
+            continue;
+        }
+        for (int j = 1; arg[j] != '\0'; j++) {
+            char c = arg[j];
+            if (c == 'e') {
+                sh->errexit = on;
+            } else if (c == 'u') {
+                sh->nounset = on;
+            } else if (c == 'o') {
+                if (arg[j + 1] != '\0' || i + 1 >= argc) {
+                    console_puterrs("bash: set: unsupported option: ");
+                    console_puterrs(arg);
+                    console_puterrs("\n");
+                    return 2;
+                }
+                i++;
+                int rc = b_set_option(sh, argv[i], on);
+                if (rc != 0) {
+                    return rc;
+                }
+            } else {
+                console_puterrs("bash: set: unsupported option: ");
+                char tmp[3] = { arg[0], c, '\0' };
+                console_puterrs(tmp);
+                console_puterrs("\n");
+                return 2;
+            }
+        }
+        i++;
+    }
+    if (i < argc || saw_dashdash) {
+        if (zb_pos_set(sh, argc - i, i < argc ? &argv[i] : NULL) != 0) {
             console_puterrs("bash: set: out of memory\n");
             return 1;
         }
-        return 0;
     }
-    if ((strcmp(argv[1], "-o") == 0 || strcmp(argv[1], "+o") == 0) &&
-        argc == 3 && strcmp(argv[2], "pipefail") == 0) {
-        sh->pipefail = argv[1][0] == '-';
-        return 0;
-    }
-    if ((strcmp(argv[1], "-o") == 0 || strcmp(argv[1], "+o") == 0) &&
-        argc == 2) {
-        console_puts("pipefail ");
-        console_puts(sh->pipefail ? "on\n" : "off\n");
-        return 0;
-    }
-    console_puterrs("bash: set: unsupported option: ");
-    console_puterrs(argv[1]);
-    console_puterrc('\n');
-    return 2;
+    return 0;
 }
 
 static int b_unset(struct zbash *sh, int argc, char **argv)
@@ -577,6 +649,21 @@ static int b_export(struct zbash *sh, int argc, char **argv)
         }
     }
     return status;
+}
+
+static int read_ifs_has(const char *ifs, char c)
+{
+    for (const char *p = ifs; *p != '\0'; p++) {
+        if (*p == c) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int read_ifs_is_ws(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n';
 }
 
 static int b_read(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
@@ -660,6 +747,10 @@ static int b_read(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
     }
 
     size_t pos = 0;
+    const char *ifs = zb_var_get(sh, "IFS");
+    if (ifs == NULL) {
+        ifs = " \t\n";
+    }
     int status = 0;
     for (int k = 0; k < nnames; k++) {
         const char *name = argv[i + k];
@@ -669,36 +760,66 @@ static int b_read(struct zbash *sh, struct zb_ctx *ctx, int argc, char **argv)
         }
         const char *val = "";
         char *owned = NULL;
-        if (k == nnames - 1) {
-            while (zb_is_ifs(text[pos]) && text[pos] != '\0') {
+        size_t tlen = strlen(text);
+        if (ifs[0] == '\0') {
+            if (k == 0) {
+                owned = zb_strndup(text, tlen);
+                pos = tlen;
+            } else {
+                owned = zb_strdup("");
+            }
+        } else if (k == nnames - 1) {
+            while (pos < tlen && read_ifs_is_ws(text[pos]) &&
+                   read_ifs_has(ifs, text[pos])) {
                 pos++;
             }
             size_t start = pos;
-            size_t end = strlen(text);
-            while (end > start && zb_is_ifs(text[end - 1])) {
+            size_t end = tlen;
+            while (end > start && read_ifs_is_ws(text[end - 1]) &&
+                   read_ifs_has(ifs, text[end - 1])) {
                 end--;
             }
             owned = zb_strndup(text + start, end - start);
-            if (owned == NULL) {
-                zb_buf_free(&line);
-                return 1;
-            }
-            val = owned;
         } else {
-            while (zb_is_ifs(text[pos]) && text[pos] != '\0') {
+            while (pos < tlen && read_ifs_is_ws(text[pos]) &&
+                   read_ifs_has(ifs, text[pos])) {
                 pos++;
             }
-            size_t start = pos;
-            while (text[pos] != '\0' && !zb_is_ifs(text[pos])) {
+            if (pos < tlen && read_ifs_has(ifs, text[pos]) &&
+                !read_ifs_is_ws(text[pos])) {
                 pos++;
+                while (pos < tlen && read_ifs_is_ws(text[pos]) &&
+                       read_ifs_has(ifs, text[pos])) {
+                    pos++;
+                }
+                owned = zb_strndup(text, 0);
+            } else {
+                size_t start = pos;
+                while (pos < tlen && !read_ifs_has(ifs, text[pos])) {
+                    pos++;
+                }
+                owned = zb_strndup(text + start, pos - start);
+                if (pos < tlen) {
+                    while (pos < tlen && read_ifs_is_ws(text[pos]) &&
+                           read_ifs_has(ifs, text[pos])) {
+                        pos++;
+                    }
+                    if (pos < tlen && read_ifs_has(ifs, text[pos]) &&
+                        !read_ifs_is_ws(text[pos])) {
+                        pos++;
+                        while (pos < tlen && read_ifs_is_ws(text[pos]) &&
+                               read_ifs_has(ifs, text[pos])) {
+                            pos++;
+                        }
+                    }
+                }
             }
-            owned = zb_strndup(text + start, pos - start);
-            if (owned == NULL) {
-                zb_buf_free(&line);
-                return 1;
-            }
-            val = owned;
         }
+        if (owned == NULL) {
+            zb_buf_free(&line);
+            return 1;
+        }
+        val = owned;
         if (zb_var_set(sh, name, val) != 0) {
             status = 1;
         }

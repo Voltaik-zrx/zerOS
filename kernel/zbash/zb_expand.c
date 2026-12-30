@@ -58,7 +58,20 @@ static int a_read_name(struct arith *a, char *name, size_t cap)
 static int64_t a_var_get(struct arith *a, const char *name)
 {
     const char *val = zb_var_get(a->sh, name);
-    if (val == NULL || *val == '\0') {
+    if (val == NULL) {
+        if (a->sh->nounset && !a->err) {
+            a->err = 1;
+            console_puterrs("zbash: ");
+            console_puterrs(name);
+            console_puterrs(": unbound variable\n");
+            a->sh->flow = ZB_FLOW_EXIT;
+            a->sh->flow_level = 1;
+            a->sh->flow_status = 1;
+            a->sh->last_status = 1;
+        }
+        return 0;
+    }
+    if (*val == '\0') {
         return 0;
     }
     int64_t out = 0;
@@ -604,6 +617,30 @@ static void exp_fail(struct exp_ctx *e, const char *msg)
     }
 }
 
+static void exp_unbound(struct exp_ctx *e, const char *name)
+{
+    if (!e->err) {
+        e->err = 1;
+        console_puterrs("zbash: ");
+        console_puterrs(name);
+        console_puterrs(": unbound variable\n");
+        e->sh->flow = ZB_FLOW_EXIT;
+        e->sh->flow_level = 1;
+        e->sh->flow_status = 1;
+        e->sh->last_status = 1;
+    }
+}
+
+static void exp_unbound_index(struct exp_ctx *e, int idx)
+{
+    struct zb_buf b;
+    zb_buf_init(&b);
+    zb_buf_putc(&b, '$');
+    zb_buf_put_i64(&b, idx);
+    exp_unbound(e, zb_buf_cstr(&b));
+    zb_buf_free(&b);
+}
+
 static void exp_putc(struct exp_ctx *e, char c)
 {
     zb_buf_putc(&e->cur, c);
@@ -666,25 +703,80 @@ static void exp_finish_field(struct exp_ctx *e)
     }
 }
 
+static int exp_ifs_has(const char *ifs, char c)
+{
+    for (const char *p = ifs; *p != '\0'; p++) {
+        if (*p == c) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int exp_ifs_is_ws(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n';
+}
+
+static void exp_ifs_delim(struct exp_ctx *e)
+{
+    if (e->err) {
+        return;
+    }
+    if (e->started || e->cur.len > 0) {
+        exp_finish_field(e);
+        return;
+    }
+    char *empty = zb_strdup("");
+    if (empty == NULL || zb_fields_push(e->out, empty) != 0) {
+        if (empty != NULL) {
+            kfree(empty);
+        }
+        exp_fail(e, "out of memory");
+    }
+}
+
 static void exp_unquoted_value(struct exp_ctx *e, const char *s, size_t n)
 {
-    if (!e->split) {
+    const char *ifs = zb_var_get(e->sh, "IFS");
+    if (ifs == NULL) {
+        ifs = " \t\n";
+    }
+    if (!e->split || ifs[0] == '\0') {
         if (n > 0) {
             zb_buf_putn(&e->cur, s, n);
             e->started = 1;
         }
         return;
     }
-    for (size_t i = 0; i < n; i++) {
+    size_t i = 0;
+    while (i < n && !e->err) {
         char c = s[i];
-        if (zb_is_ifs(c)) {
-            if (e->cur.len > 0) {
-                exp_finish_field(e);
-            }
-        } else {
+        if (!exp_ifs_has(ifs, c)) {
             zb_buf_putc(&e->cur, c);
             e->started = 1;
+            i++;
+            continue;
         }
+        if (exp_ifs_is_ws(c)) {
+            size_t j = i;
+            while (j < n && exp_ifs_is_ws(s[j]) && exp_ifs_has(ifs, s[j])) {
+                j++;
+            }
+            if (j < n && exp_ifs_has(ifs, s[j]) && !exp_ifs_is_ws(s[j])) {
+                /* Whitespace adjacent to a non-whitespace delimiter belongs
+                 * to that delimiter instead of splitting on its own. */
+                i = j;
+                continue;
+            }
+            if (e->started || e->cur.len > 0) {
+                exp_finish_field(e);
+            }
+            i = j;
+            continue;
+        }
+        exp_ifs_delim(e);
+        i++;
     }
 }
 
@@ -1361,6 +1453,18 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
         }
         const char *refname = zb_var_get(e->sh, name);
         if (refname == NULL) {
+            if (e->sh->nounset) {
+                char iname[132];
+                iname[0] = '!';
+                size_t il = strlen(name);
+                if (il > sizeof(iname) - 2) {
+                    il = sizeof(iname) - 2;
+                }
+                memcpy(iname + 1, name, il);
+                iname[il + 1] = '\0';
+                exp_unbound(e, iname);
+                return -1;
+            }
             exp_value(e, "", quoted);
             return 0;
         }
@@ -1375,6 +1479,18 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
             }
         }
         const char *iv = zb_var_get(e->sh, refname);
+        if (iv == NULL && e->sh->nounset) {
+            char iname[132];
+            iname[0] = '!';
+            size_t il = strlen(name);
+            if (il > sizeof(iname) - 2) {
+                il = sizeof(iname) - 2;
+            }
+            memcpy(iname + 1, name, il);
+            iname[il + 1] = '\0';
+            exp_unbound(e, iname);
+            return -1;
+        }
         exp_value(e, iv != NULL ? iv : "", quoted);
         return 0;
     }
@@ -1457,6 +1573,19 @@ static int expand_param_content(struct exp_ctx *e, const char *raw,
         if (v != NULL) {
             zb_buf_puts(&val, v);
             is_set = 1;
+        }
+    }
+
+    if (e->sh->nounset && !is_set && !has_op) {
+        if (positional) {
+            exp_unbound_index(e, pos_index);
+            zb_buf_free(&val);
+            return -1;
+        }
+        if (special == '\0') {
+            exp_unbound(e, name);
+            zb_buf_free(&val);
+            return -1;
         }
     }
 
@@ -1682,6 +1811,8 @@ static void handle_dollar(struct exp_ctx *e, const char *raw, size_t n,
             exp_value(e, e->sh->argv0 != NULL ? e->sh->argv0 : "zerox", quoted);
         } else if (idx <= e->sh->pos.count) {
             exp_value(e, e->sh->pos.items[idx - 1], quoted);
+        } else if (e->sh->nounset) {
+            exp_unbound_index(e, idx);
         }
         *pi = i + 2;
         return;
@@ -1700,6 +1831,8 @@ static void handle_dollar(struct exp_ctx *e, const char *raw, size_t n,
         const char *v = zb_var_get(e->sh, name);
         if (v != NULL) {
             exp_value(e, v, quoted);
+        } else if (e->sh->nounset) {
+            exp_unbound(e, name);
         }
         *pi = j;
         return;

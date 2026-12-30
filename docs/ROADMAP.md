@@ -19,6 +19,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - `&&`/`||`/`!`, gruplar, alt kabuklar, ardışık yakalamalı borular, RAM dosyası yönlendirmeleri
 - Dil yerleşikleri + `cat`/`tee`/`wc`/`tr`/`grep`/`head`/`tail`/`sort`/`uniq`; dinamik VFS aygıtları stream araçlarına açık; mevcut çekirdek komutları geri çağrıyla korunur
 - Çok satırlı devam istemi, Ctrl+C iptali, `scripts/test-bash.sh` ve `make test` kapsamı
+- `set -e` (`errexit`) bastırma bağlamlarıyla, `set -u` (`nounset`) değişken/konum/aritmetik denetimiyle, `set -o` listesi ve birleşik `set -eu`/`-euo pipefail`; `IFS` sözcük bölme ve `read` IFS ayırması QEMU testleriyle eklendi (2026-12-30)
 - Sonraki adım: M2/M3 ile süreç, dosya tanımlayıcı ve VFS geldiğinde bu dil çekirdeğini kullanıcı alanına taşımak (harici komutlar, gerçek dosyalar, iş kontrolü)
 
 ## M1 — Gerçek sanal bellek ve kesme altyapısı (çekirdek çekirdeği tamam; sertleştirme açık)
@@ -82,7 +83,7 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] `RestartDelay` exponential backoff ve `RestartDelayMax` üst sınırı (varsayılan 60000 ms, 0..600000 aralığı, `RestartDelay=0` sabit sıfır, pencere/elle başlatmada sıfırlama, `restart scheduled delay=<ms>` logu) ve QEMU backoff testi
 - [x] `/persist/sz-journal.log` sınırlı (1400 bayt, en yeni tam satırlar) kalıcı SystemZ olay günlüğü, `systemz journal` CLI komutu, boot işaretçisi ve reboot sonrası kalıcılık QEMU testi
 - [x] `/var/log/systemz` için 64 KiB genel log kotası (öncelikle diğer servislerin en büyük `.log.old`/`.log` dosyaları sıfırlanır), üç spam servisiyle QEMU kota testi
-- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri (`/proc/cmdline` ile `systemz.recovery=1`), kalıcı journal için kota/rotasyon ve `systemz journal` sayfalama
+- [ ] Sıradaki SystemZ adımları: UNIX soketi/FIFO tabanlı IPC (PID dosyası birikimini kalıcı olarak kaldırmak), boot sırasının paralelleştirilmesi, kurtarma kabuğunda daha zengin komutlar ve kurtarma boot seçenekleri (`/proc/cmdline` ile `systemz.recovery=1`) ve `systemz journal` sayfalama
 
 ### Sonraki küçük aşama — terminal job-control sağlamlaştırması
 

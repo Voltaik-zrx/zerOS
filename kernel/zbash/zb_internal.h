@@ -152,6 +152,9 @@ struct zbash {
     struct zb_pos pos;
     int last_status;
     int pipefail;
+    int errexit;
+    int nounset;
+    int errexit_suppress;
     int flow;
     int flow_level;
     int flow_status;

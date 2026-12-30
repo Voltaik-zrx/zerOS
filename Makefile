@@ -83,7 +83,7 @@ DISKFILES_SRC := $(shell find diskfiles -type f 2>/dev/null)
 
 OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/initramfs_blob.o
 
-.PHONY: all kernel iso run run-headless test clean
+.PHONY: all kernel iso recovery-iso run run-headless test clean
 
 all: iso
 
@@ -167,6 +167,14 @@ $(GPTDISKIMG): $(BUILD)/diskfs.img scripts/mkdiskimg.py
 	python3 scripts/mkdiskimg.py $@ $< --gpt
 
 iso: $(ISO)
+
+recovery-iso: $(BUILD)/zeros-recovery.iso
+
+$(BUILD)/zeros-recovery.iso: $(ISO)
+	rm -rf $(BUILD)/recovery-isodir
+	cp -r $(ISODIR) $(BUILD)/recovery-isodir
+	sed -i 's|multiboot /boot/zerox.elf$$|multiboot /boot/zerox.elf systemz.recovery=1|' $(BUILD)/recovery-isodir/boot/grub/grub.cfg
+	grub2-mkrescue -o $@ $(BUILD)/recovery-isodir >/dev/null 2>&1
 
 $(ISO): $(KERNEL) boot/grub/grub.cfg
 	@mkdir -p $(ISODIR)/boot/grub

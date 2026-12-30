@@ -10,9 +10,10 @@ GPTDISK="build/zeros-gpt-disk.img"
 OUT="build/test-systemz.log"
 mkdir -p build
 
-if [ ! -f "$ISO" ] || [ ! -f "$DISK" ]; then
-    make iso
+if [ ! -f "$ISO" ] || [ ! -f "$DISK" ] || [ ! -f "$GPTDISK" ]; then
+    make iso "$DISK" "$GPTDISK"
 fi
+make recovery-iso
 
 DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
            -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on"
@@ -30,6 +31,10 @@ run_qemu() {
     printf 'run systemz version\n'; sleep 0.4
     printf 'run systemz --version\n'; sleep 0.4
     printf 'run systemz journal\n'; sleep 0.5
+    printf 'run systemz journal 1\n'; sleep 0.5
+    printf 'run systemz journal 2\n'; sleep 0.5
+    printf 'run systemz journal 0\n'; sleep 0.4
+    printf 'run systemz journal 999999\n'; sleep 0.4
     printf 'run systemz list\n'; sleep 0.5
     printf 'run systemz status hello\n'; sleep 0.5
     printf 'run cat /var/log/systemz/hello.log\n'; sleep 0.4
@@ -103,6 +108,16 @@ run_qemu() {
     printf 'run systemz reboot\n'; sleep 0.8
 ) | run_qemu "$OUT" "${DISK_ARGS[@]}"
 
+RECOVERY_OUT="build/test-systemz-recovery.log"
+(
+    sleep 3.0
+    printf 'status hello\n'; sleep 0.5
+    printf 'exit\n'; sleep 0.5
+) | timeout 12 qemu-system-x86_64 -cdrom build/zeros-recovery.iso \
+    -drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on" \
+    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" \
+    -boot order=d -m 64M -serial stdio -monitor none -display none -no-reboot >"$RECOVERY_OUT" 2>&1 || true
+
 python3 - "$OUT" <<'PY'
 import re
 import sys
@@ -110,6 +125,7 @@ from pathlib import Path
 
 text = Path(sys.argv[1]).read_text(errors="replace")
 text = text.replace("\r", "")
+recovery = Path("build/test-systemz-recovery.log").read_text(errors="replace").replace("\r", "")
 
 def has(s):
     if s not in text:
@@ -155,6 +171,15 @@ if "boot 1.1 as pid 1" not in jb:
 has("systemz-init 1.1 starting as pid 1")
 ok("systemz version and --version report SystemZ 1.1")
 ok("persistent journal records boot marker and is readable via CLI")
+jp1 = block("run systemz journal 1")
+jp2 = block("run systemz journal 2")
+if not re.search(r"journal page 1/\d+", jp1) or not re.search(r"journal page 2/\d+", jp2):
+    raise SystemExit("FAIL: journal page headers are missing or page 2 is unavailable")
+if "invalid journal page" not in block("run systemz journal 0"):
+    raise SystemExit("FAIL: journal page zero was not rejected")
+if "invalid journal page" not in block("run systemz journal 999999"):
+    raise SystemExit("FAIL: journal page beyond the total was not rejected")
+ok("journal pages show page/total headers and reject invalid page numbers")
 has("systemz-test: demo hello")
 ok("service stdout captured through pipe into /var/log/systemz/hello.log")
 has("boot start dep-a")
@@ -369,6 +394,11 @@ resumed = text[resumed_idx:reboot_idx if reboot_idx >= 0 else len(text)]
 if "hello RUNNING" not in resumed:
     raise SystemExit("FAIL: kernel shell did not respond after recovery exit")
 ok("recover starts the root recovery shell and console returns to kernel shell")
+if "SystemZ 1.1 recovery shell" not in recovery or "recovery> " not in recovery:
+    raise SystemExit("FAIL: cmdline boot did not enter the recovery shell")
+if not re.search(r"hello.*STOPPED", recovery, re.S):
+    raise SystemExit("FAIL: services auto-started during cmdline recovery")
+ok("Multiboot recovery cmdline enters shell and skips service autostart")
 
 has("[systemz] rebooting...")
 ok("systemz reboot requests the PID 1 shell reboot path")

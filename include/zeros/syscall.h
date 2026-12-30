@@ -50,6 +50,7 @@
 #define ZE_SRCH     3
 #define ZE_INTR     4
 #define ZE_IO       5
+#define ZE_BUSY     16
 #define ZE_2BIG     7
 #define ZE_NOEXEC   8
 #define ZE_BADF     9

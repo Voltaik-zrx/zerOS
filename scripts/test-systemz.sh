@@ -8,14 +8,16 @@ ISO="build/zeros.iso"
 DISK="build/zeros-disk.img"
 GPTDISK="build/zeros-gpt-disk.img"
 OUT="build/test-systemz.log"
+MAIN_DISK="build/systemz-main.img"
 mkdir -p build
 
 if [ ! -f "$ISO" ] || [ ! -f "$DISK" ]; then
     make iso
 fi
 
-DISK_ARGS=(-drive "file=$DISK,format=raw,if=ide,index=0,media=disk,snapshot=on"
-           -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on"
+cp "$DISK" "$MAIN_DISK"
+DISK_ARGS=(-drive "file=$MAIN_DISK,format=raw,if=ide,index=0,media=disk"
+           -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk"
            -boot order=d)
 
 run_qemu() {
@@ -94,7 +96,8 @@ run_qemu() {
     printf 'run ls /run/systemz/ipc\n'; sleep 0.4
     printf 'run ls /run/systemz/notify\n'; sleep 0.4
     printf 'run mount 0 3 /persist2\n'; sleep 0.4
-    printf 'run cat /persist2/sz-clean.en\n'; sleep 0.4
+    printf 'run systemz enable clean\n'; sleep 0.5
+    printf 'run cat /persist/sz-clean.en\n'; sleep 0.4
     printf 'run systemz recover\n'; sleep 0.8
     printf 'list\n'; sleep 0.5
     printf 'status hello\n'; sleep 0.5
@@ -172,6 +175,14 @@ ok("invalid configs and dependency cycles are reported")
 has("persistent storage mounted at /persist")
 has("boot manager complete")
 ok("boot manager completes and persistent ZRWFS mount succeeds")
+has("mount: failed with error -16")
+has("enabled clean")
+persist_read = text.find("zerox> run cat /persist/sz-clean.en")
+persist_read_end = text.find("zerox> ", persist_read + 1)
+if persist_read < 0 or persist_read_end < 0 or \
+        "\n1\n" not in text[persist_read:persist_read_end]:
+    raise SystemExit("FAIL: /persist was not readable after duplicate mount rejection")
+ok("duplicate persistent mount is rejected and /persist remains writable")
 
 # stop -> STOPPED -> start -> RUNNING -> restart -> RUNNING
 matches = [m.start() for m in re.finditer(r"^state: (STOPPED|RUNNING)$", text, re.M)]
@@ -388,14 +399,14 @@ OUT2="build/test-systemz-persist2.log"
     printf 'run systemz journal\n'; sleep 0.5
     printf 'run systemz reboot\n'; sleep 0.7
 ) | run_qemu "$OUT1" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
-    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
+    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk" -boot order=d
 (
     sleep 1.0
     printf 'run systemz status hello\n'; sleep 0.5
     printf 'run systemz journal\n'; sleep 0.5
     printf 'run systemz poweroff\n'; sleep 0.8
 ) | run_qemu "$OUT2" -drive "file=$TMPDISK,format=raw,if=ide,index=0,media=disk" \
-    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk,snapshot=on" -boot order=d
+    -drive "file=$GPTDISK,format=raw,if=ide,index=1,media=disk" -boot order=d
 
 python3 - "$OUT1" "$OUT2" <<'PY'
 import sys

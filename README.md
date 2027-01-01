@@ -53,7 +53,7 @@ Ayrıntılar ve desteklenmeyen Bash özellikleri: [`docs/BASH.md`](docs/BASH.md)
 
 ## Derleme ve çalıştırma
 
-Gereksinimler (Fedora'da hazır): `gcc`, `ld`, `grub2-mkrescue`, `xorriso`, `mtools`, `qemu-system-x86_64`.
+Gereksinimler: `gcc`, `ld`, `grub2-mkrescue`, `xorriso`, `mtools`, `qemu-system-x86_64`.
 
 ```bash
 cd ~/Projects/zerOS

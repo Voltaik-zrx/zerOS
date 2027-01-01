@@ -2,7 +2,7 @@
 
 Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
 
-Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, dinamik bellek yöneticili, ring 3 kullanıcı süreçlerini, dosya tanımlayıcılarını, salt okunur **Zerofs** initramfs'ini ve sistem çağrılarını çalıştıran; etkileşimli çekirdek kabuğuna, Bash uyumlu **zbash** betik diline ve kullanıcı alanında çalışan `sh`/`cat`/`ls` araçlarına sahip bir çekirdek.
+Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0-alpha** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, dinamik bellek yöneticili, ring 3 kullanıcı süreçlerini, dosya tanımlayıcılarını, salt okunur **Zerofs** initramfs'ini ve sistem çağrılarını çalıştıran; etkileşimli çekirdek kabuğuna, Bash uyumlu **zbash** betik diline ve kullanıcı alanında çalışan `sh`/`cat`/`ls` araçlarına sahip bir çekirdek.
 
 > **Hedef mimari:** x86_64 (64-bit). İlk deneme yanlışlıkla 32-bit planlanmıştı; kullanıcı düzeltmesiyle (2026-12-26) tüm çekirdek 64-bit olarak kuruldu.
 
@@ -107,7 +107,7 @@ kernel/drivers/             birleşik konsol (VGA + seri)
 kernel/include/zerox/       başlıklar
 ```
 
-## Bilinen sınırlar (0.1.0)
+## Bilinen sınırlar (0.1.0-alpha)
 
 - Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
 - Initramfs ve MBR/GPT'deki Zerofs bölümleri (`/disk`, mount syscall ile ek yollar) salt okunurdur. ZRWFS1 yazılabilir disk dosya sistemidir (düz kök dizin, 16 dosya, dosya başına 3584 bayt); `mount` syscall ile bağlanır, yazma/truncate/`unlink`/`rename` sektörleri hemen diske geri yazar; açık fd'li dosyaların yuvaları yeniden kullanılmaz. Alt dizin, journal ve aynı bölümün eşzamanlı iki yazılabilir mount'u yoktur. Yazılabilir `/tmp` ramfs (dosya başına 1 MiB) ve 64 KiB'lik `/dev/ram0` RAM disk aygıtı kalıcı değildir. Ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü LBA28 (128 GiB'e kadar), primary bus ve tek sektörlük DMA tamponuyla sınırlıdır; DMA başarısız olursa PIO'ya düşer.

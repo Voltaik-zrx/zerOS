@@ -159,7 +159,7 @@ check_regex() {
     fi
 }
 
-check "ZerOS / Zerox kernel 0.1.0"
+check "ZerOS / Zerox kernel 0.1.0-alpha"
 check "(x86_64, 64-bit long mode)"
 check "usable detected"
 check "pages tracked"
@@ -174,7 +174,7 @@ check "[vfs] mounted disk Zerofs at /disk"
 check "interrupts enabled"
 check "zerox> help"
 check "Zerox kernel shell commands:"
-check "ZerOS 0.1.0 / Zerox 0.1.0"
+check "ZerOS 0.1.0-alpha / Zerox 0.1.0-alpha"
 check "x86_64 (64-bit long mode)"
 check "memtest: PASS"
 check "vmmtest: PASS"

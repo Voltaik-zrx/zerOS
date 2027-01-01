@@ -83,7 +83,7 @@ DISKFILES_SRC := $(shell find diskfiles -type f 2>/dev/null)
 
 OBJECTS      := $(ASM32_OBJECTS) $(ASM64_OBJECTS) $(C_OBJECTS) $(BUILD)/initramfs_blob.o
 
-.PHONY: all kernel iso recovery-iso run run-headless test clean
+.PHONY: all kernel iso recovery-iso release run run-headless test clean
 
 all: iso
 
@@ -169,6 +169,9 @@ $(GPTDISKIMG): $(BUILD)/diskfs.img scripts/mkdiskimg.py
 iso: $(ISO)
 
 recovery-iso: $(BUILD)/zeros-recovery.iso
+
+release:
+	./scripts/make-release.sh
 
 $(BUILD)/zeros-recovery.iso: $(ISO)
 	rm -rf $(BUILD)/recovery-isodir

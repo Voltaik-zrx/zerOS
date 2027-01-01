@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/zeros-logo.png" alt="ZerOS logo" width="160">
+</p>
+
 # ZerOS
 
 Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
@@ -77,6 +81,7 @@ boot/grub/grub.cfg          GRUB menü girdisi
 linker.ld                   1 MiB'e bağlanan ELF64 kernel
 Makefile                    derleme, ISO, QEMU ve test hedefleri
 include/zeros/              çekirdek/kullanıcı ortak ABI: sistem çağrıları, adres düzeni
+assets/zeros-logo.png       ZerOS logosu (512x512, 3 renk)
 docs/ARCHITECTURE.md        çekirdek mimarisi ve Linux benzerliği
 docs/BASH.md                zbash dil kapsamı, yerleşikler ve sınırlar
 scripts/test.sh             uçtan uca duman testi

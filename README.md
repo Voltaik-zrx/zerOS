@@ -81,7 +81,7 @@ boot/grub/grub.cfg          GRUB menü girdisi
 linker.ld                   1 MiB'e bağlanan ELF64 kernel
 Makefile                    derleme, ISO, QEMU ve test hedefleri
 include/zeros/              çekirdek/kullanıcı ortak ABI: sistem çağrıları, adres düzeni
-assets/zeros-logo.png       ZerOS logosu (512x512, 3 renk)
+assets/zeros-logo.png       ZerOS logosu (512x512, 2 renk: siyah + koyu mor)
 docs/ARCHITECTURE.md        çekirdek mimarisi ve Linux benzerliği
 docs/BASH.md                zbash dil kapsamı, yerleşikler ve sınırlar
 scripts/test.sh             uçtan uca duman testi

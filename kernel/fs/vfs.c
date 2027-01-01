@@ -331,6 +331,10 @@ void vfs_settle_unlinked_node(struct vfs_node *node)
         node->open_refs != 0) {
         return;
     }
+    if (node->mount != NULL && node->mount->ops != NULL &&
+        node->mount->ops->release != NULL) {
+        node->mount->ops->release(node);
+    }
     if (node->data_owned && node->data != NULL) {
         kfree((void *)node->data);
     }

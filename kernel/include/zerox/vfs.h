@@ -26,6 +26,13 @@ struct vfs_fs_ops {
                      size_t len);
     /* Truncate an existing file to zero bytes. */
     int (*truncate)(struct vfs_node *node);
+    /* Remove a mounted file from the filesystem namespace. */
+    int (*unlink)(struct vfs_node *node);
+    /* Rename a mounted file within its directory; target may be NULL. */
+    int (*rename)(struct vfs_node *source, struct vfs_node *target,
+                  const char *new_name);
+    /* Release filesystem-private state for a detached node. */
+    void (*release)(struct vfs_node *node);
 };
 
 struct vfs_fs_mount {

@@ -433,6 +433,76 @@ int main(void)
     close(fd);
     puts("init: writable ZRWFS single-writer guard ok\n");
 
+    /* ZRWFS rename/unlink persistence and open-fd safety. */
+    {
+        int zfd = open("/persist/rename-src", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+        if (zfd < 0 || write(zfd, "renamed", 7) != 7) {
+            fail("ZRWFS rename setup");
+        }
+        close(zfd);
+        if (rename("/persist/rename-src", "/persist/rename-dst") != 0 ||
+            stat("/persist/rename-src", &info) != -ZE_NOENT ||
+            stat("/persist/rename-dst", &info) != 0) {
+            fail("ZRWFS rename");
+        }
+        zfd = open("/persist/rename-dst", ZO_RDONLY);
+        if (zfd < 0 || read(zfd, buf, 7) != 7 || memcmp(buf, "renamed", 7) != 0) {
+            fail("ZRWFS rename contents");
+        }
+        close(zfd);
+
+        int ztarget = open("/persist/overwrite", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+        if (ztarget < 0 || write(ztarget, "olddata", 7) != 7) {
+            fail("ZRWFS overwrite setup");
+        }
+        if (rename("/persist/rename-dst", "/persist/overwrite") != 0 ||
+            stat("/persist/rename-dst", &info) != -ZE_NOENT) {
+            fail("ZRWFS rename overwrite");
+        }
+        if (lseek(ztarget, 0, ZSEEK_SET) != 0 ||
+            read(ztarget, buf, 7) != 7 || memcmp(buf, "olddata", 7) != 0) {
+            fail("ZRWFS overwritten open fd");
+        }
+        zfd = open("/persist/overwrite", ZO_RDONLY);
+        if (zfd < 0 || read(zfd, buf, 7) != 7 ||
+            memcmp(buf, "renamed", 7) != 0) {
+            fail("ZRWFS overwrite contents");
+        }
+        close(zfd);
+
+        int zunlinked = open("/persist/overwrite", ZO_RDONLY);
+        if (zunlinked < 0 || unlink("/persist/overwrite") != 0 ||
+            stat("/persist/overwrite", &info) != -ZE_NOENT) {
+            fail("ZRWFS unlink");
+        }
+        zfd = open("/persist/reuse", ZO_CREAT | ZO_RDWR | ZO_TRUNC);
+        if (zfd < 0 || write(zfd, "newslot", 7) != 7) {
+            fail("ZRWFS create after unlink");
+        }
+        close(zfd);
+        if (lseek(zunlinked, 0, ZSEEK_SET) != 0 ||
+            read(zunlinked, buf, 7) != 7 || memcmp(buf, "renamed", 7) != 0) {
+            fail("ZRWFS unlinked open fd");
+        }
+        close(zunlinked);
+        if (lseek(ztarget, 0, ZSEEK_SET) != 0 ||
+            read(ztarget, buf, 7) != 7 || memcmp(buf, "olddata", 7) != 0) {
+            fail("ZRWFS overwritten target fd after slot reuse");
+        }
+        close(ztarget);
+
+        if (unlink("/persist/reuse") != 0 ||
+            unlink("/etc/motd") != -ZE_ROFS ||
+            unlink("/persist") != -ZE_ISDIR ||
+            unlink("/persist/never") != -ZE_NOENT ||
+            rename("/persist/never", "/persist/x") != -ZE_NOENT ||
+            rename("/persist/reuse", "/persist/../moved") != -ZE_INVAL ||
+            rename("/persist", "/persist/dir2") != -ZE_ISDIR) {
+            fail("ZRWFS rename/unlink error cases");
+        }
+        puts("init: writable ZRWFS rename/unlink and fd safety ok\n");
+    }
+
     /* File descriptors (and open file offsets) are shared across fork. */
     fd = open("/etc/motd", ZO_RDONLY);
     if (fd < 0) {

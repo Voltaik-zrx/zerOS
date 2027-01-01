@@ -23,6 +23,8 @@ struct zrwfs_mount {
     uint32_t part_lba;
     uint32_t total_blocks;
     uint32_t file_count;
+    /* Live VFS nodes per slot; keeps unlinked-but-open slots from reuse. */
+    uint32_t slot_refs[ZRWFS_ENTRY_COUNT];
     struct zrwfs_mount *next;
 };
 
@@ -173,7 +175,8 @@ static struct vfs_node *zrwfs_create(struct vfs_node *dir, const char *name)
     }
     int free_slot = -1;
     for (uint32_t slot = 0; slot < ZRWFS_ENTRY_COUNT; slot++) {
-        if (entry_type(entry_at(m, slot)) == 0) {
+        if (entry_type(entry_at(m, slot)) == 0 &&
+            m->slot_refs[slot] == 0) {
             free_slot = (int)slot;
             break;
         }
@@ -208,6 +211,7 @@ static struct vfs_node *zrwfs_create(struct vfs_node *dir, const char *name)
     node->mount = &m->vfs;
     node->fs_index = slot + 1;
     node->capacity = ZRWFS_FILE_MAX;
+    m->slot_refs[slot] = 1;
     m->file_count++;
     return node;
 }
@@ -275,10 +279,110 @@ static int zrwfs_truncate(struct vfs_node *node)
     return 0;
 }
 
+static struct zrwfs_mount *zrwfs_node_mount(struct vfs_node *node,
+                                            uint32_t *slot_out)
+{
+    if (node == NULL || node->mount == NULL || node->fs_index == 0 ||
+        node->fs_index > ZRWFS_ENTRY_COUNT) {
+        return NULL;
+    }
+    struct zrwfs_mount *m = (struct zrwfs_mount *)node->mount->state;
+    if (m == NULL) {
+        return NULL;
+    }
+    *slot_out = node->fs_index - 1;
+    return m;
+}
+
+static int zrwfs_unlink(struct vfs_node *node)
+{
+    uint32_t slot = 0;
+    struct zrwfs_mount *m = zrwfs_node_mount(node, &slot);
+    if (m == NULL) {
+        return -ZE_INVAL;
+    }
+    uint8_t *e = entry_at(m, slot);
+    if (entry_type(e) == 0) {
+        return -ZE_NOENT;
+    }
+    uint8_t saved[ZRWFS_ENTRY_SIZE];
+    memcpy(saved, e, sizeof(saved));
+    memset(e, 0, ZRWFS_ENTRY_SIZE);
+    if (flush_metadata(m) != 0) {
+        memcpy(e, saved, sizeof(saved));
+        return -ZE_IO;
+    }
+    if (m->file_count > 0) {
+        m->file_count--;
+    }
+    return 0;
+}
+
+static int zrwfs_rename(struct vfs_node *source, struct vfs_node *target,
+                        const char *new_name)
+{
+    uint32_t src_slot = 0, dst_slot = 0;
+    struct zrwfs_mount *m = zrwfs_node_mount(source, &src_slot);
+    if (m == NULL || name_valid(new_name) == 0) {
+        return -ZE_INVAL;
+    }
+    if (target != NULL) {
+        struct zrwfs_mount *tm = zrwfs_node_mount(target, &dst_slot);
+        if (tm != m) {
+            return -ZE_INVAL;
+        }
+        if (target == source) {
+            return 0;
+        }
+    }
+    uint8_t *src = entry_at(m, src_slot);
+    if (entry_type(src) == 0) {
+        return -ZE_NOENT;
+    }
+    uint8_t *dst = target != NULL ? entry_at(m, dst_slot) : NULL;
+    if (dst != NULL && entry_type(dst) == 0) {
+        return -ZE_NOENT;
+    }
+    uint8_t saved_src[ZRWFS_ENTRY_SIZE];
+    uint8_t saved_dst[ZRWFS_ENTRY_SIZE];
+    memcpy(saved_src, src, sizeof(saved_src));
+    if (dst != NULL) {
+        memcpy(saved_dst, dst, sizeof(saved_dst));
+    }
+    memset(src, 0, 32);
+    memcpy(src, new_name, strlen(new_name) + 1);
+    if (dst != NULL) {
+        memset(dst, 0, ZRWFS_ENTRY_SIZE);
+    }
+    if (flush_metadata(m) != 0) {
+        memcpy(src, saved_src, sizeof(saved_src));
+        if (dst != NULL) {
+            memcpy(dst, saved_dst, sizeof(saved_dst));
+        }
+        return -ZE_IO;
+    }
+    if (dst != NULL && m->file_count > 0) {
+        m->file_count--;
+    }
+    return 0;
+}
+
+static void zrwfs_release(struct vfs_node *node)
+{
+    uint32_t slot = 0;
+    struct zrwfs_mount *m = zrwfs_node_mount(node, &slot);
+    if (m != NULL && m->slot_refs[slot] > 0) {
+        m->slot_refs[slot]--;
+    }
+}
+
 static const struct vfs_fs_ops zrwfs_ops = {
     .create = zrwfs_create,
     .write = zrwfs_write,
     .truncate = zrwfs_truncate,
+    .unlink = zrwfs_unlink,
+    .rename = zrwfs_rename,
+    .release = zrwfs_release,
 };
 
 static int validate_superblock(const uint8_t *img, uint32_t part_sectors)
@@ -384,6 +488,7 @@ int zrwfs_mount_disk(int drive, uint32_t part_lba, uint32_t part_sectors,
         node->mount = &m->vfs;
         node->fs_index = slot + 1;
         node->capacity = ZRWFS_FILE_MAX;
+        m->slot_refs[slot] = 1;
         m->file_count++;
     }
     base->mount = &m->vfs;

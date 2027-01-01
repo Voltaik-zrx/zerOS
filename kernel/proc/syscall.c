@@ -340,6 +340,28 @@ static int node_write_permitted(const struct vfs_node *node)
     return uid == 0 || (unsigned int)uid == node->owner_uid;
 }
 
+static int node_write_permitted(const struct vfs_node *node);
+static int node_owner_permitted(const struct vfs_node *node);
+
+static void detach_vfs_node(struct vfs_node *node)
+{
+    struct vfs_node *parent = node->parent;
+    struct vfs_node **link = &parent->children;
+    while (*link != NULL && *link != node) {
+        link = &(*link)->next;
+    }
+    if (*link != node) {
+        return;
+    }
+    *link = node->next;
+    node->next = NULL;
+    node->parent = NULL;
+    node->unlinked = 1;
+    if (!proc_node_referenced(node)) {
+        vfs_settle_unlinked_node(node);
+    }
+}
+
 static int64_t sys_unlink_path(const char *path)
 {
     struct vfs_node *node = NULL;
@@ -356,33 +378,31 @@ static int64_t sys_unlink_path(const char *path)
     if (node->type != ZDT_FILE) {
         return -ZE_ISDIR;
     }
-    if (node->device != VFS_DEVICE_NONE || node->mount != NULL ||
-        !node->writable) {
+    if (node->device != VFS_DEVICE_NONE || !node->writable) {
         return -ZE_ROFS;
     }
     struct vfs_node *parent = node->parent;
-    if (parent == NULL || parent->type != ZDT_DIR ||
-        parent->mount != NULL || !parent->writable) {
+    if (parent == NULL || parent->type != ZDT_DIR) {
         return -ZE_ROFS;
     }
-    if (proc_getuid() != 0 &&
-        (unsigned int)proc_getuid() != node->owner_uid) {
+    if (!node_owner_permitted(node)) {
         return -ZE_PERM;
     }
-    struct vfs_node **link = &parent->children;
-    while (*link != NULL && *link != node) {
-        link = &(*link)->next;
+    if (node->mount != NULL) {
+        if (node->mount->ops == NULL || node->mount->ops->unlink == NULL) {
+            return -ZE_ROFS;
+        }
+        rc = node->mount->ops->unlink(node);
+        if (rc != 0) {
+            return rc;
+        }
+        detach_vfs_node(node);
+        return 0;
     }
-    if (*link != node) {
-        return -ZE_NOENT;
+    if (parent->mount != NULL || !parent->writable) {
+        return -ZE_ROFS;
     }
-    *link = node->next;
-    node->next = NULL;
-    node->parent = NULL;
-    node->unlinked = 1;
-    if (!proc_node_referenced(node)) {
-        vfs_settle_unlinked_node(node);
-    }
+    detach_vfs_node(node);
     return 0;
 }
 
@@ -462,9 +482,7 @@ static int64_t sys_rename_paths(const char *oldpath, const char *newpath)
     if (source->type == ZDT_DIR) return -ZE_ISDIR;
     if (source->type != ZDT_FILE) return -ZE_INVAL;
     if (old_parent != new_parent) return -ZE_INVAL;
-    if (old_parent->mount != NULL || !old_parent->writable) return -ZE_ROFS;
-    if (source->device != VFS_DEVICE_NONE || source->mount != NULL ||
-        !source->writable) return -ZE_ROFS;
+    if (source->device != VFS_DEVICE_NONE || !source->writable) return -ZE_ROFS;
     if (!node_owner_permitted(source)) return -ZE_PERM;
     struct vfs_node *target = NULL;
     rc = vfs_lookup(proc_cwd_node(), newpath, &target);
@@ -472,11 +490,22 @@ static int64_t sys_rename_paths(const char *oldpath, const char *newpath)
     if (target != NULL) {
         if (target->type == ZDT_DIR) return -ZE_ISDIR;
         if (target->type != ZDT_FILE) return -ZE_INVAL;
-        if (target->device != VFS_DEVICE_NONE || target->mount != NULL ||
-            !target->writable) return -ZE_ROFS;
+        if (target->device != VFS_DEVICE_NONE || !target->writable) return -ZE_ROFS;
+        if (target->mount != source->mount) return -ZE_INVAL;
         if (!node_owner_permitted(target)) return -ZE_PERM;
         if (target == source) return 0;
     }
+    if (source->mount != NULL) {
+        if (source->mount->ops == NULL || source->mount->ops->rename == NULL) {
+            return -ZE_ROFS;
+        }
+        rc = source->mount->ops->rename(source, target, new_name);
+        if (rc != 0) return rc;
+        if (target != NULL) detach_vfs_node(target);
+        memcpy(source->name, new_name, strlen(new_name) + 1);
+        return 0;
+    }
+    if (old_parent->mount != NULL || !old_parent->writable) return -ZE_ROFS;
     if (target != NULL) detach_ramfs_file(target);
     memcpy(source->name, new_name, strlen(new_name) + 1);
     return 0;

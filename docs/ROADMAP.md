@@ -66,7 +66,8 @@ Hedef: aşırı düşük sistemli (16–64 MiB RAM sınıfı) x86_64 makinelerde
 - [x] Yazılabilir disk dosya sistemi (ZRWFS1: 512 baytlık sektörler, süperblok + 16 girişlik tablo + dosya başına 7 sektörlük sabit yuva; `mount` sihre göre Zerofs/ZRWFS seçer, `O_CREAT`/`O_TRUNC`/append/yazma disk sektörlerine geri yazar; ring-3 mount, kapasite ve yeniden mount kalıcılık testleri)
 - [x] ZRWFS bölüm başına tek yazılabilir mount denetimi (`-ZE_BUSY`, ring-3 ve SystemZ QEMU kapsamı)
 - [x] `rename` syscall'u: yazılabilir, mount edilmemiş ramfs dizininde normal dosya adlandırma (hedef değiştirme, açık fd koruması, `-ZE_*` hataları; ring-3 QEMU testi)
-- [ ] Dosya sistemi sertleştirme: ZRWFS `unlink`/`rename`, alt dizinler ve atomik metadata güncellemesi
+- [x] ZRWFS `unlink` ve aynı dizin içi `rename`: giriş tablosu kalıcı güncelleme, hedef değiştirme, açık fd'li yuvaların yeniden kullanılmaması ve hata durumunda metadata geri alma (ring-3 QEMU testi)
+- [ ] Dosya sistemi sertleştirme: ZRWFS alt dizinleri ve atomik metadata güncellemesi
 
 ## M3.5 — SystemZ PID 1 init ve servis yöneticisi (SystemZ 1.1 tamamlandı, 2026-12-29)
 

@@ -21,7 +21,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - `kernel/fs/vfs.c`: düğüm ağacı, mutlak/göreli yol çözümleme (`.` ve `..`), `stat`, `getcwd` için yol kurma
   - `kernel/fs/zerofs.c`: çekirdeğe gömülü salt okunur Zerofs imajını (`scripts/mkzerofs.py`, `scripts/embed_blob.py`) ayrıştırıp düğüm ağacına yükler; dosya baytları imajdan kopyalanmadan gösterilir
   - `kernel/fs/fsmount.c`: bölümün ilk sektör sihrine göre Zerofs (salt okunur) veya ZRWFS (yazılabilir) bağlama dağıtıcısı
-  - `kernel/fs/zrwfs.c`: 512 baytlık sektörler üzerinde yazılabilir ZRWFS1 dosya sistemi — süperblok, 16 girişlik tablo, dosya başına 3584 baytlık sabit yuvalar; `O_CREAT`/`O_TRUNC`/append/yazma veri ve metadata sektörlerini blok aygıtına geri yazar, yeniden mount kalıcıdır
+  - `kernel/fs/zrwfs.c`: 512 baytlık sektörler üzerinde yazılabilir ZRWFS1 dosya sistemi — süperblok, 16 girişlik tablo, dosya başına 3584 baytlık sabit yuvalar; `O_CREAT`/`O_TRUNC`/append/yazma, `unlink` ve aynı dizin içi `rename` veri ve metadata sektörlerini blok aygıtına geri yazar, açık fd'leri korur, yeniden mount kalıcıdır
   - `kernel/fs/file.c`: başvuru sayımlı dosya tanımlayıcı nesneleri (`struct file`); görev başına 16 fd, 0/1/2 konsol akışları, `fork` ile paylaşılan açık dosya konumu (offset)
   - initramfs: `/bin/{init,child,sh,cat,ls}`, `/etc/{motd,version}`, `/readme.txt`
 - **ATA sürücüsü ve disk mount:**
@@ -29,7 +29,7 @@ Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve a�
   - `kernel/drivers/ramdisk.c`: 64 KiB (128 sektör) geçici RAM disk; sektör okuma/yazma API'si ve `/dev/ram0` bayt aygıtı (`O_TRUNC` sıfırlar)
   - `kernel/drivers/block.c`: 512 baytlık sektör tabanlı blok aygıt katmanı — RAM disk ve ATA disklerini adlandırılmış aygıtlar (`ram0`, `ata0`, `ata1`) olarak kaydeder, sınır denetimli `block_read`/`block_write` sunar
   - Önyüklemede ilk ATA diskin MBR'i taranır, 0x83 (Linux) bölümündeki Zerofs imajı belleğe okunup `/disk` altına bağlanır (`zerofs_mount_first_partition`); disk yoksa atlanır
-  - Test diski `scripts/mkdiskimg.py` ile üretilir (iki Zerofs MBR bölümü + yazılabilir ZRWFS bölümü, toplam 384 sektör) ve QEMU'da primary master olarak bağlanır (`make test` kapsamında; `init` ZRWFS bölümünü mount edip oluşturma, append, kapasite, truncate ve yeniden mount testlerini koşar)
+  - Test diski `scripts/mkdiskimg.py` ile üretilir (iki Zerofs MBR bölümü + yazılabilir ZRWFS bölümü, toplam 384 sektör) ve QEMU'da primary master olarak bağlanır (`make test` kapsamında; `init` ZRWFS bölümünü mount edip oluşturma, append, kapasite, truncate, rename/unlink ve yeniden mount testlerini koşar)
 - **Süreçler ve kullanıcı alanı:**
   - görev başına özel PML4 (kullanıcı yuvaları 1..255, çekirdek yuvaları paylaşımlı), 16 KiB çekirdek yığını ve TSS `rsp0`
   - ELF64 yükleyici; VFS'teki `/bin/*` ikilileri (ayrı sayfa hizalı RX/RO/RW segmentleri, kullanıcı yığını); `exec`/`execve` dosya yolunu çözer, `argv`'yi yeni kullanıcı yığınına yazar, `main(argc, argv)` alır
@@ -110,7 +110,7 @@ kernel/include/zerox/       başlıklar
 ## Bilinen sınırlar (0.1.0)
 
 - Kimlik eşlemesi ilk 1 GiB'yi 2 MiB sayfalarla kapsar; dinamik VMM bu tablolar üzerinde 4 KiB eşleme yapabilir, PMM 512 MiB'a kadar izler. Çekirdek henüz yüksek yarıya (higher-half) taşınmadı.
-- Initramfs ve MBR/GPT'deki Zerofs bölümleri (`/disk`, mount syscall ile ek yollar) salt okunurdur. ZRWFS1 yazılabilir disk dosya sistemidir (düz kök dizin, 16 dosya, dosya başına 3584 bayt); `mount` syscall ile bağlanır, yazma/truncate sektörleri hemen diske geri yazar. Alt dizin, silme/rename, journal ve aynı bölümün eşzamanlı iki yazılabilir mount'u yoktur. Yazılabilir `/tmp` ramfs (dosya başına 1 MiB) ve 64 KiB'lik `/dev/ram0` RAM disk aygıtı kalıcı değildir. Ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü LBA28 (128 GiB'e kadar), primary bus ve tek sektörlük DMA tamponuyla sınırlıdır; DMA başarısız olursa PIO'ya düşer.
+- Initramfs ve MBR/GPT'deki Zerofs bölümleri (`/disk`, mount syscall ile ek yollar) salt okunurdur. ZRWFS1 yazılabilir disk dosya sistemidir (düz kök dizin, 16 dosya, dosya başına 3584 bayt); `mount` syscall ile bağlanır, yazma/truncate/`unlink`/`rename` sektörleri hemen diske geri yazar; açık fd'li dosyaların yuvaları yeniden kullanılmaz. Alt dizin, journal ve aynı bölümün eşzamanlı iki yazılabilir mount'u yoktur. Yazılabilir `/tmp` ramfs (dosya başına 1 MiB) ve 64 KiB'lik `/dev/ram0` RAM disk aygıtı kalıcı değildir. Ağ ve terminal pencere yöneticisi henüz yok. ATA sürücüsü LBA28 (128 GiB'e kadar), primary bus ve tek sektörlük DMA tamponuyla sınırlıdır; DMA başarısız olursa PIO'ya düşer.
 - Seri giriş anketle (polling) okunur; klavye kesmeyle gelir. Kullanıcı `read(0, ...)` giriş beklerken süreç `proc_sleep` ile uyur, böylece diğer kullanıcı görevleri çalışmaya devam eder.
 - Kheap 64 KiB sanal pencerede başlar ve talep geldikçe VMM ile büyür; hazırda bekleyen sayfa havuzu veya slab önbellek yoktur, büyüyen heap sayfaları geri verilmez.
 - Çekirdek hâlâ 1 MiB'de kimlik eşlemeli çalışır; yüksek yarıya (higher-half) taşınmadı. Düşük 1 GiB eşlemesi kullanıcı adres alanlarına süpervizör olarak paylaştırılır, ring 3 erişemez.

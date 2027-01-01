@@ -79,7 +79,6 @@ Makefile                    derleme, ISO, QEMU ve test hedefleri
 include/zeros/              çekirdek/kullanıcı ortak ABI: sistem çağrıları, adres düzeni
 docs/ARCHITECTURE.md        çekirdek mimarisi ve Linux benzerliği
 docs/BASH.md                zbash dil kapsamı, yerleşikler ve sınırlar
-docs/ROADMAP.md             sürüm yol haritası (kullanıcı alanı, VFS, ZWM)
 scripts/test.sh             uçtan uca duman testi
 scripts/test-keyboard.py    PS/2 klavye testi (QEMU sendkey)
 scripts/test-bash.sh        zbash dil testi (seri konsol)
@@ -115,4 +114,4 @@ kernel/include/zerox/       başlıklar
 - Kullanıcı alanında 16 fd vardır (0/1/2 konsol); `open`/`read`/`lseek`/`stat`/`getdents`/`chdir`/`getcwd` VFS üzerinde çalışır; salt okunur düğümlere yazma `-ZE_ROFS`, ZRWFS dosya kapasitesi aşımı `-ZE_NOSPC` döner. `execve` en fazla 16 argüman, 128 bayt/argüman kabul eder.
 - `/bin/sh` kullanıcı kabuğu basit tutuldu: tırnak, değişken, yönlendirme, boru, glob ve arka plan işi yoktur; yalnız boşlukla ayrılmış sözcükler, yerleşikler ve `/bin` harici komutları vardır. Gelişmiş betik dili hâlâ çekirdek içindeki zbash'tır; komutları PID 0 kabuğunda yürütülür, RAM dosyalarını ve cwd'yi kullanır. Kalıcı yazılabilir dosya sistemi (RAM katmanı oturumluktur, VFS salt okunurdur) ve kullanıcı alanına taşınmış zbash henüz yoktur.
 
-Ayrıntılı tasarım ve sonraki adımlar: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md).
+Ayrıntılı tasarım: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

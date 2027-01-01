@@ -5,8 +5,9 @@
 # ZerOS
 
 Sıfırdan yazılan, Unix/Linux mimarisine benzeyen, **terminal tabanlı** ve aşırı düşük donanımlı cihazları hedefleyen işletim sistemi.
-
+# Çekirdek
 Çekirdeğin adı **Zerox**. Depo şu anda **Zerox 0.1.0-alpha** çekirdeğini içeriyor: x86_64 long mode'da açılan, kesmeli, dinamik bellek yöneticili, ring 3 kullanıcı süreçlerini, dosya tanımlayıcılarını, salt okunur **Zerofs** initramfs'ini ve sistem çağrılarını çalıştıran; etkileşimli çekirdek kabuğuna, Bash uyumlu **zbash** betik diline ve kullanıcı alanında çalışan `sh`/`cat`/`ls` araçlarına sahip bir çekirdek.
+
 ## Şu an ne çalışıyor?
 
 - GRUB (Multiboot 1) → 32-bit korumalı mod girişi → kendi sayfa tabloları → **x86_64 long mode**
